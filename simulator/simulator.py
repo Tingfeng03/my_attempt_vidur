@@ -1,0 +1,121 @@
+"""Coordinate events for one replica and one active batch."""
+
+import math
+
+from .event_queue import EventQueue
+from .kv_cache import KVCacheAllocator
+from .models import Batch, Event, EventType, Request, RequestPhase
+from .predictor import RandomForestPredictor
+from .replica_scheduler import ReplicaScheduler
+from .request_generator import RequestGenerator
+
+
+class Simulator:
+    def __init__(
+        self,
+        generator: RequestGenerator,
+        events: EventQueue,
+        scheduler: ReplicaScheduler,
+        kv_cache: KVCacheAllocator,
+        predictor: RandomForestPredictor,
+    ) -> None:
+        if kv_cache.block_size != 16:
+            raise ValueError("This predictor requires a KV-cache block size of 16")
+        self.generator = generator
+        self.events = events
+        self.scheduler = scheduler
+        self.kv_cache = kv_cache
+        self.predictor = predictor
+        self.now = 0.0
+        self.waiting: list[Request] = []
+        self.active_batch: Batch | None = None
+        self.completed_requests: list[Request] = []
+
+    def run(self) -> None:
+        """Load arrivals and process events in time order."""
+        requests = list(self.generator.generate())
+        seen_ids = set()
+        for request in requests:
+            if request.request_id in seen_ids:
+                raise ValueError(f"Duplicate request ID: {request.request_id}")
+            seen_ids.add(request.request_id)
+            if (
+                not isinstance(request.prompt_tokens, int)
+                or isinstance(request.prompt_tokens, bool)
+                or not isinstance(request.output_tokens, int)
+                or isinstance(request.output_tokens, bool)
+                or request.prompt_tokens <= 0
+                or request.output_tokens <= 0
+                or request.prompt_tokens + request.output_tokens > 4096
+            ):
+                raise ValueError(
+                    f"Request {request.request_id} must have positive integer prompt and "
+                    "output lengths totaling at most 4096 tokens"
+                )
+            if not math.isfinite(request.arrived_at) or request.arrived_at < 0:
+                raise ValueError(f"Request {request.request_id} has an invalid arrival time")
+
+        for request in requests:
+            self.events.push(Event(request.arrived_at, EventType.ARRIVAL, request=request))
+
+        while self.events:
+            event = self.events.pop()
+            self.now = event.time
+            if event.kind == EventType.ARRIVAL:
+                self.on_arrival(event.request)
+            elif event.kind == EventType.BATCH_END:
+                self.on_batch_end(event.batch)
+
+        if self.waiting or self.active_batch is not None:
+            waiting_ids = [request.request_id for request in self.waiting]
+            raise RuntimeError(
+                f"Simulation stalled at time {self.now}: requests {waiting_ids} are "
+                "still waiting or a batch has no completion event. Check KV-cache capacity."
+            )
+
+    def on_arrival(self, request: Request) -> None:
+        self.waiting.append(request)
+        self.schedule_next_batch()
+
+    def on_batch_end(self, batch: Batch) -> None:
+        if self.active_batch is not batch:
+            raise RuntimeError("Batch completion does not match the active batch")
+
+        for request, tokens in zip(batch.requests, batch.num_tokens):
+            if request.phase == RequestPhase.PREFILL:
+                request.prefill_processed += tokens
+                if request.prefill_processed == request.prompt_tokens:
+                    # The final prefill pass produces the first output token.
+                    request.decode_generated = 1
+                    request.phase = RequestPhase.DECODE
+            elif request.phase == RequestPhase.DECODE:
+                request.decode_generated += tokens
+
+            if request.decode_generated == request.output_tokens:
+                request.phase = RequestPhase.COMPLETE
+                request.completed_at = self.now
+                self.kv_cache.release(request)
+                self.completed_requests.append(request)
+            else:
+                self.waiting.append(request)
+
+        self.active_batch = None
+        self.schedule_next_batch()
+
+    def schedule_next_batch(self) -> None:
+        if self.active_batch is not None:
+            return
+        batch = self.scheduler.select_batch(self.waiting, self.kv_cache)
+        if batch is None:
+            return
+
+        for request in batch.requests:
+            self.waiting.remove(request)
+            if request.phase == RequestPhase.WAITING:
+                request.phase = RequestPhase.PREFILL
+
+        duration = self.predictor.estimate_seconds(batch)
+        if not math.isfinite(duration) or duration <= 0:
+            raise ValueError(f"Predictor returned invalid batch duration: {duration}")
+        self.active_batch = batch
+        self.events.push(Event(self.now + duration, EventType.BATCH_END, batch=batch))

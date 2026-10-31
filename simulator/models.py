@@ -1,0 +1,42 @@
+"""Data shared by the simulator components."""
+
+from dataclasses import dataclass
+from enum import Enum, auto
+
+
+class RequestPhase(Enum):
+    WAITING = auto()
+    PREFILL = auto()
+    DECODE = auto()
+    COMPLETE = auto()
+
+
+@dataclass
+class Request:
+    request_id: int
+    arrived_at: float
+    prompt_tokens: int
+    output_tokens: int
+    phase: RequestPhase = RequestPhase.WAITING
+    prefill_processed: int = 0
+    decode_generated: int = 0
+    completed_at: float | None = None
+
+
+@dataclass
+class Batch:
+    requests: list[Request]
+    num_tokens: list[int]  # One token count per request, in matching order.
+
+
+class EventType(Enum):
+    ARRIVAL = auto()
+    BATCH_END = auto()
+
+
+@dataclass
+class Event:
+    time: float
+    kind: EventType
+    request: Request | None = None
+    batch: Batch | None = None

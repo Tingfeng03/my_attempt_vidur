@@ -1,0 +1,120 @@
+"""Exercise token progress, cache lifecycle, and scheduler limits."""
+
+import math
+import unittest
+
+from simulator.event_queue import EventQueue
+from simulator.kv_cache import KVCacheAllocator
+from simulator.models import Request, RequestPhase
+from simulator.replica_scheduler import ReplicaScheduler
+from simulator.simulator import Simulator
+
+
+class ListGenerator:
+    def __init__(self, requests):
+        self.requests = requests
+
+    def generate(self):
+        yield from self.requests
+
+
+class FixedPredictor:
+    def __init__(self, cache, duration=0.1):
+        self.cache = cache
+        self.duration = duration
+        self.batches = []
+
+    def estimate_seconds(self, batch):
+        self.batches.append((
+            [(r.request_id, r.phase, r.prefill_processed, r.decode_generated)
+             for r in batch.requests],
+            list(batch.num_tokens),
+            dict(self.cache.cached_tokens),
+        ))
+        return self.duration
+
+
+def make_simulator(requests, blocks=256, duration=0.1):
+    cache = KVCacheAllocator(total_blocks=blocks, block_size=16)
+    predictor = FixedPredictor(cache, duration)
+    simulator = Simulator(ListGenerator(requests), EventQueue(), ReplicaScheduler(), cache, predictor)
+    return simulator, predictor, cache
+
+
+class SimulatorTest(unittest.TestCase):
+    def test_one_output_completes_at_prefill_and_releases_cache(self):
+        request = Request(1, 0, 3, 1)
+        simulator, predictor, cache = make_simulator([request])
+        simulator.run()
+        self.assertEqual(len(predictor.batches), 1)
+        self.assertEqual(predictor.batches[0][1:], ([3], {1: 3}))
+        self.assertEqual(request.decode_generated, 1)
+        self.assertEqual(request.phase, RequestPhase.COMPLETE)
+        self.assertAlmostEqual(request.completed_at, 0.1)
+        self.assertEqual(simulator.completed_requests, [request])
+        self.assertEqual(cache.cached_tokens, {})
+
+    def test_two_outputs_use_one_decode_and_grow_cache(self):
+        request = Request(1, 0, 3, 2)
+        simulator, predictor, cache = make_simulator([request])
+        simulator.run()
+        self.assertEqual(len(predictor.batches), 2)
+        self.assertEqual(predictor.batches[1][0], [(1, RequestPhase.DECODE, 3, 1)])
+        self.assertEqual(predictor.batches[1][1:], ([1], {1: 4}))
+        self.assertAlmostEqual(request.completed_at, 0.2)
+        self.assertEqual(cache.cached_tokens, {})
+
+    def test_simultaneous_requests_share_later_batches(self):
+        requests = [Request(1, 0, 3, 2), Request(2, 0, 4, 2)]
+        simulator, predictor, cache = make_simulator(requests)
+        simulator.run()
+        self.assertEqual([len(batch[0]) for batch in predictor.batches], [1, 2, 1])
+        self.assertEqual({r.request_id for r in simulator.completed_requests}, {1, 2})
+        self.assertEqual(cache.cached_tokens, {})
+
+    def test_bad_requests_fail_before_any_cache_allocation(self):
+        cases = [
+            [Request(1, 0, 1, 1), Request(1, 0, 1, 1)],
+            [Request(1, 0, 0, 1)],
+            [Request(1, 0, 1, 0)],
+            [Request(1, 0, 4096, 1)],
+        ]
+        for requests in cases:
+            with self.subTest(requests=requests):
+                simulator, _, cache = make_simulator(requests)
+                with self.assertRaises(ValueError):
+                    simulator.run()
+                self.assertEqual(cache.cached_tokens, {})
+
+    def test_exhausted_cache_reports_stall(self):
+        simulator, _, _ = make_simulator([Request(1, 0, 16, 2)], blocks=1)
+        with self.assertRaisesRegex(RuntimeError, "stalled"):
+            simulator.run()
+
+    def test_invalid_predictor_duration_is_rejected(self):
+        simulator, _, _ = make_simulator([Request(1, 0, 3, 2)], duration=math.nan)
+        with self.assertRaisesRegex(ValueError, "invalid batch duration"):
+            simulator.run()
+
+    def test_request_batch_size_is_limited_before_reserving(self):
+        requests = [Request(i, 0, 1, 2, RequestPhase.DECODE, 1, 1) for i in range(130)]
+        cache = KVCacheAllocator(256, 16)
+        batch = ReplicaScheduler().select_batch(requests, cache)
+        self.assertEqual(len(batch.requests), 128)
+        self.assertEqual(len(cache.cached_tokens), 128)
+
+    def test_token_limit_skips_large_request_and_selects_smaller_one(self):
+        requests = [
+            Request(1, 0, 4095, 1),
+            Request(2, 0, 2, 1),
+            Request(3, 0, 1, 2, RequestPhase.DECODE, 1, 1),
+        ]
+        cache = KVCacheAllocator(512, 16)
+        batch = ReplicaScheduler().select_batch(requests, cache)
+        self.assertEqual([request.request_id for request in batch.requests], [1, 3])
+        self.assertEqual(sum(batch.num_tokens), 4096)
+        self.assertNotIn(2, cache.cached_tokens)
+
+
+if __name__ == "__main__":
+    unittest.main()
