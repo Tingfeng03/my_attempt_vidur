@@ -55,16 +55,24 @@ class Simulator:
             if not math.isfinite(request.arrived_at) or request.arrived_at < 0:
                 raise ValueError(f"Request {request.request_id} has an invalid arrival time")
 
-        for request in requests:
+        for input_order, request in enumerate(requests):
+            request.input_order = input_order
             self.events.push(Event(request.arrived_at, EventType.ARRIVAL, request=request))
 
         while self.events:
-            event = self.events.pop()
-            self.now = event.time
-            if event.kind == EventType.ARRIVAL:
-                self.on_arrival(event.request)
-            elif event.kind == EventType.BATCH_END:
-                self.on_batch_end(event.batch)
+            curTimestamp = self.events.get_earliest_timestamp()
+            self.now = curTimestamp
+
+            while(self.events and self.events.get_earliest_timestamp() == curTimestamp):
+                event = self.events.pop()
+                if event.kind == EventType.ARRIVAL:
+                    self.on_arrival(event.request)
+                elif event.kind == EventType.BATCH_END:
+                    self.on_batch_end(event.batch)
+
+            # if replica is idle, select and start the next batch
+            if (self.active_batch == None):
+                self.schedule_next_batch()
 
         if self.waiting or self.active_batch is not None:
             waiting_ids = [request.request_id for request in self.waiting]
@@ -75,7 +83,6 @@ class Simulator:
 
     def on_arrival(self, request: Request) -> None:
         self.waiting.append(request)
-        self.schedule_next_batch()
 
     def on_batch_end(self, batch: Batch) -> None:
         if self.active_batch is not batch:
@@ -100,11 +107,11 @@ class Simulator:
                 self.waiting.append(request)
 
         self.active_batch = None
-        self.schedule_next_batch()
 
     def schedule_next_batch(self) -> None:
         if self.active_batch is not None:
             return
+
         batch = self.scheduler.select_batch(self.waiting, self.kv_cache)
         if batch is None:
             return

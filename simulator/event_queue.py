@@ -19,6 +19,10 @@ class EventQueue:
         """Remove the earliest event."""
         return self.event_queue.get()[2]
 
+    def get_earliest_timestamp(self) -> float:
+        """get the earliest timestamp"""
+        return self.event_queue.queue[0][0]
+
     def __bool__(self) -> bool:
         """Report whether any events remain."""
         return not self.event_queue.empty()

@@ -68,8 +68,41 @@ class SimulatorTest(unittest.TestCase):
         requests = [Request(1, 0, 3, 2), Request(2, 0, 4, 2)]
         simulator, predictor, cache = make_simulator(requests)
         simulator.run()
-        self.assertEqual([len(batch[0]) for batch in predictor.batches], [1, 2, 1])
+        self.assertEqual([len(batch[0]) for batch in predictor.batches], [2, 2])
         self.assertEqual({r.request_id for r in simulator.completed_requests}, {1, 2})
+        self.assertEqual(cache.cached_tokens, {})
+
+    def test_simultaneous_requests_order(self):
+        """Requests with equal arrival times follow input order, not ID order."""
+        requests = [Request(9, 0, 3, 2), Request(1, 0, 4, 2)]
+        simulator, predictor, cache = make_simulator(requests)
+        simulator.run()
+        first_batch_requests = predictor.batches[0][0]
+        first_batch_ids = [snapshot[0] for snapshot in first_batch_requests]
+        self.assertEqual(first_batch_ids, [9, 1])
+
+    def test_arrival_time_precedes_input_order_for_returning_requests(self):
+        requests = [Request(1, 0.05, 1, 1), Request(9, 0, 1, 2)]
+        simulator, predictor, _ = make_simulator(requests)
+        simulator.run()
+        self.assertEqual([r[0] for r in predictor.batches[1][0]], [9, 1])
+
+    def test_skipped_request_retains_priority_over_later_arrival(self):
+        requests = [Request(9, 0, 16, 1), Request(2, 0, 16, 1),
+                    Request(1, 0.05, 16, 1)]
+        simulator, predictor, cache = make_simulator(requests, blocks=1)
+        simulator.run()
+        self.assertEqual([[r[0] for r in batch[0]] for batch in predictor.batches],
+                         [[9], [2], [1]])
+        self.assertEqual(cache.cached_tokens, {})
+
+    def test_arrival_at_completion_can_use_released_cache(self):
+        requests = [Request(9, 0, 16, 1), Request(1, 0.1, 16, 1)]
+        simulator, predictor, cache = make_simulator(requests, blocks=1)
+        simulator.run()
+        self.assertEqual([[r[0] for r in batch[0]] for batch in predictor.batches],
+                         [[9], [1]])
+        self.assertAlmostEqual(requests[1].completed_at, 0.2)
         self.assertEqual(cache.cached_tokens, {})
 
     def test_bad_requests_fail_before_any_cache_allocation(self):
@@ -90,6 +123,25 @@ class SimulatorTest(unittest.TestCase):
         simulator, _, _ = make_simulator([Request(1, 0, 16, 2)], blocks=1)
         with self.assertRaisesRegex(RuntimeError, "stalled"):
             simulator.run()
+
+    def test_cache_growth_at_block_boundary_and_release(self):
+        """ test cache boundary """
+        cache = KVCacheAllocator(total_blocks=1, block_size=16)
+        first = Request(1, 0, 15, 1)
+        second = Request(2, 0, 16, 1)
+
+        cache.reserve(first, 15)
+        self.assertEqual(cache.cached_tokens, {1: 15})
+        self.assertTrue(cache.can_reserve(first, 1))
+        cache.reserve(first, 1)
+        self.assertEqual(cache.cached_tokens, {1: 16})
+        self.assertFalse(cache.can_reserve(first, 1))
+
+        cache.release(first)
+        self.assertEqual(cache.cached_tokens, {})
+        self.assertTrue(cache.can_reserve(second, 16))
+        cache.reserve(second, 16)
+        self.assertEqual(cache.cached_tokens, {2: 16})
 
     def test_invalid_predictor_duration_is_rejected(self):
         simulator, _, _ = make_simulator([Request(1, 0, 3, 2)], duration=math.nan)

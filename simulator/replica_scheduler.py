@@ -17,7 +17,7 @@ class ReplicaScheduler:
         selected_tokens = []
         total_tokens = 0
 
-        for request in requests:
+        for request in sorted(requests, key=lambda request: (request.arrived_at, request.input_order)):
             if len(selected_requests) >= self.MAX_BATCH_SIZE:
                 break
             if request.phase in (RequestPhase.WAITING, RequestPhase.PREFILL):

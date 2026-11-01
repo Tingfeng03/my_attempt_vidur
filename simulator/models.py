@@ -21,6 +21,7 @@ class Request:
     prefill_processed: int = 0
     decode_generated: int = 0
     completed_at: float | None = None
+    input_order: int = -1
 
 
 @dataclass
