@@ -22,6 +22,7 @@ class Request:
     decode_generated: int = 0
     completed_at: float | None = None
     input_order: int = -1
+    first_token_at: float | None = None
 
 
 @dataclass

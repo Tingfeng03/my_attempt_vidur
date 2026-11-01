@@ -4,6 +4,7 @@ import math
 
 from .event_queue import EventQueue
 from .kv_cache import KVCacheAllocator
+from .metrics import WorkloadMetrics, calculate_metrics
 from .models import Batch, Event, EventType, Request, RequestPhase
 from .predictor import RandomForestPredictor
 from .replica_scheduler import ReplicaScheduler
@@ -30,9 +31,13 @@ class Simulator:
         self.waiting: list[Request] = []
         self.active_batch: Batch | None = None
         self.completed_requests: list[Request] = []
+        self._run_succeeded = False
+        self._run_completed_start = 0
 
     def run(self) -> None:
         """Load arrivals and process events in time order."""
+        self._run_succeeded = False
+        self._run_completed_start = len(self.completed_requests)
         requests = list(self.generator.generate())
         seen_ids = set()
         for request in requests:
@@ -80,6 +85,13 @@ class Simulator:
                 f"Simulation stalled at time {self.now}: requests {waiting_ids} are "
                 "still waiting or a batch has no completion event. Check KV-cache capacity."
             )
+        self._run_succeeded = True
+
+    def get_metrics(self) -> WorkloadMetrics:
+        """Return metrics for the most recent successful run."""
+        if not self._run_succeeded:
+            raise RuntimeError("Metrics require a successful simulation run")
+        return calculate_metrics(self.completed_requests[self._run_completed_start:])
 
     def on_arrival(self, request: Request) -> None:
         self.waiting.append(request)
@@ -95,6 +107,8 @@ class Simulator:
                     # The final prefill pass produces the first output token.
                     request.decode_generated = 1
                     request.phase = RequestPhase.DECODE
+                    request.first_token_at = self.now
+
             elif request.phase == RequestPhase.DECODE:
                 request.decode_generated += tokens
 
