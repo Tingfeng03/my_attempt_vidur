@@ -1,6 +1,6 @@
 # Phase 01: Multi-request Inference and Continuous Batching
 
-**Status:** Not started
+**Status:** completed
 
 ## Source inputs
 
