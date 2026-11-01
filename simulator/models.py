@@ -31,6 +31,16 @@ class Batch:
     num_tokens: list[int]  # One token count per request, in matching order.
 
 
+@dataclass(frozen=True)
+class BatchRecord:
+    """Immutable snapshot of one scheduled batch, in simulated seconds."""
+
+    start_time: float
+    end_time: float
+    request_ids: tuple[int, ...]
+    scheduled_tokens: tuple[int, ...]
+
+
 class EventType(Enum):
     ARRIVAL = auto()
     BATCH_END = auto()

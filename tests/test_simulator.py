@@ -52,8 +52,19 @@ class SimulatorTest(unittest.TestCase):
 
         self.assertEqual([[r[0] for r in batch[0]] for batch in predictor.batches],
                          [[1], [1, 2], [1, 3]])
+        self.assertEqual([record.request_ids for record in simulator.batch_records],
+                         [(1,), (1, 2), (1, 3)])
+        self.assertEqual([record.scheduled_tokens for record in simulator.batch_records],
+                         [(3,), (1, 4), (1, 2)])
+        for record, start, end in zip(simulator.batch_records,
+                                      [0.0, 0.1, 0.2], [0.1, 0.2, 0.3]):
+            self.assertAlmostEqual(record.start_time, start)
+            self.assertAlmostEqual(record.end_time, end)
         self.assertEqual({r.request_id for r in simulator.completed_requests}, {1, 2, 3})
         self.assertEqual(cache.cached_tokens, {})
+
+        simulator.run()
+        self.assertEqual(len(simulator.batch_records), 3)
 
     def test_builtin_generator_runs_in_simulator(self):
         cache = KVCacheAllocator(total_blocks=256, block_size=16)
@@ -187,6 +198,7 @@ class SimulatorTest(unittest.TestCase):
         simulator, _, _ = make_simulator([Request(1, 0, 3, 2)], duration=math.nan)
         with self.assertRaisesRegex(ValueError, "invalid batch duration"):
             simulator.run()
+        self.assertEqual(simulator.batch_records, [])
 
     def test_request_batch_size_is_limited_before_reserving(self):
         requests = [Request(i, 0, 1, 2, RequestPhase.DECODE, 1, 1) for i in range(130)]

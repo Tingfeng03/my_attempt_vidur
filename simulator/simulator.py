@@ -5,7 +5,7 @@ import math
 from .event_queue import EventQueue
 from .kv_cache import KVCacheAllocator
 from .metrics import WorkloadMetrics, calculate_metrics
-from .models import Batch, Event, EventType, Request, RequestPhase
+from .models import Batch, BatchRecord, Event, EventType, Request, RequestPhase
 from .predictor import RandomForestPredictor
 from .replica_scheduler import ReplicaScheduler
 from .request_generator import RequestGenerator
@@ -31,6 +31,7 @@ class Simulator:
         self.waiting: list[Request] = []
         self.active_batch: Batch | None = None
         self.completed_requests: list[Request] = []
+        self.batch_records: list[BatchRecord] = []
         self._run_succeeded = False
         self._run_completed_start = 0
 
@@ -38,6 +39,7 @@ class Simulator:
         """Load arrivals and process events in time order."""
         self._run_succeeded = False
         self._run_completed_start = len(self.completed_requests)
+        self.batch_records.clear()
         requests = list(self.generator.generate())
         seen_ids = set()
         for request in requests:
@@ -139,4 +141,11 @@ class Simulator:
         if not math.isfinite(duration) or duration <= 0:
             raise ValueError(f"Predictor returned invalid batch duration: {duration}")
         self.active_batch = batch
-        self.events.push(Event(self.now + duration, EventType.BATCH_END, batch=batch))
+        end_time = self.now + duration
+        self.events.push(Event(end_time, EventType.BATCH_END, batch=batch))
+        self.batch_records.append(BatchRecord(
+            start_time=self.now,
+            end_time=end_time,
+            request_ids=tuple(request.request_id for request in batch.requests),
+            scheduled_tokens=tuple(batch.num_tokens),
+        ))

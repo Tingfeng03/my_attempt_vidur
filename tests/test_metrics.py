@@ -7,6 +7,7 @@ from simulator.kv_cache import KVCacheAllocator
 from simulator.metrics import calculate_metrics
 from simulator.models import Request, RequestPhase
 from simulator.replica_scheduler import ReplicaScheduler
+from simulator.request_generator import RequestGenerator
 from simulator.simulator import Simulator
 
 
@@ -22,6 +23,34 @@ class FixedPredictor:
 
 
 class MetricsTest(unittest.TestCase):
+    def test_staggered_experiment_exposes_timestamps_metrics_and_batches(self):
+        simulator = Simulator(RequestGenerator("staggered"), EventQueue(),
+                              ReplicaScheduler(), KVCacheAllocator(256, 16),
+                              FixedPredictor())
+        simulator.run()
+
+        requests = {request.request_id: request for request in simulator.completed_requests}
+        metrics = simulator.get_metrics()
+        per_request = {item.request_id: item for item in metrics.request_metrics}
+        for request_id, first, completed, ttft, latency in [
+            (1, 0.1, 0.3, 0.1, 0.3),
+            (2, 0.2, 0.2, 0.15, 0.15),
+            (3, 0.3, 0.3, 0.15, 0.15),
+        ]:
+            with self.subTest(request_id=request_id):
+                self.assertAlmostEqual(requests[request_id].first_token_at, first)
+                self.assertAlmostEqual(requests[request_id].completed_at, completed)
+                self.assertAlmostEqual(per_request[request_id].time_to_first_token, ttft)
+                self.assertAlmostEqual(per_request[request_id].latency, latency)
+        self.assertEqual(metrics.request_count, 3)
+        self.assertEqual(metrics.output_token_count, 5)
+        self.assertAlmostEqual(metrics.request_throughput_per_second, 10)
+        self.assertAlmostEqual(metrics.output_token_throughput_per_second, 5 / 0.3)
+        self.assertEqual([record.request_ids for record in simulator.batch_records],
+                         [(1,), (1, 2), (1, 3)])
+        self.assertEqual([record.scheduled_tokens for record in simulator.batch_records],
+                         [(3,), (1, 4), (1, 2)])
+
     def test_simulated_request_and_workload_metrics(self):
         simulator = Simulator(ListGenerator(), EventQueue(), ReplicaScheduler(),
                               KVCacheAllocator(256, 16), FixedPredictor())
