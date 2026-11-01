@@ -12,12 +12,16 @@ From the project root, use Python 3.10 or newer:
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe -m simulator
+.\.venv\Scripts\python.exe -m simulator --scenario simultaneous
+.\.venv\Scripts\python.exe -m simulator --scenario staggered
 ```
 
 Use `python -m simulator --profiling-dir PATH` to provide another directory
 containing the compatible `mlp.csv` and `attention.csv` files. The default path
 is resolved relative to the project, not the current working directory. The
-sample prints completion times and the number of remaining KV allocations.
+default scenario is `single`. The CLI prints request timestamps, TTFT and
+latency, workload throughput, batch membership and token counts, and remaining
+KV allocations. Invalid scenario names are rejected before predictor training.
 To run the unit tests: `python -m unittest discover -s tests`.
 The integration was verified with Python 3.12.6, NumPy 2.5.4, pandas 3.1.0,
 and scikit-learn 1.9.1. Results can vary with dependency versions.

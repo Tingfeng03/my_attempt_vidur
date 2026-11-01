@@ -1,11 +1,12 @@
 """Exercise token progress, cache lifecycle, and scheduler limits."""
 
+import heapq
 import math
 import unittest
 
 from simulator.event_queue import EventQueue
 from simulator.kv_cache import KVCacheAllocator
-from simulator.models import Request, RequestPhase
+from simulator.models import EventType, Request, RequestPhase
 from simulator.replica_scheduler import ReplicaScheduler
 from simulator.request_generator import RequestGenerator
 from simulator.simulator import Simulator
@@ -43,6 +44,46 @@ def make_simulator(requests, blocks=256, duration=0.1):
 
 
 class SimulatorTest(unittest.TestCase):
+    def test_completion_and_arrival_tie_in_either_event_order(self):
+        class TieOrderQueue:
+            def __init__(self, first_kind):
+                self.first_kind = first_kind
+                self.entries = []
+                self.counter = 0
+                self.boundary_order = []
+
+            def push(self, event):
+                priority = 0 if event.kind == self.first_kind else 1
+                heapq.heappush(self.entries, (event.time, priority, self.counter, event))
+                self.counter += 1
+
+            def pop(self):
+                event = heapq.heappop(self.entries)[-1]
+                if event.time == 0.1:
+                    self.boundary_order.append(event.kind)
+                return event
+
+            def get_earliest_timestamp(self):
+                return self.entries[0][0]
+
+            def __bool__(self):
+                return bool(self.entries)
+
+        for first_kind in (EventType.ARRIVAL, EventType.BATCH_END):
+            with self.subTest(first_kind=first_kind):
+                queue = TieOrderQueue(first_kind)
+                requests = [Request(9, 0, 16, 1), Request(1, 0.1, 16, 1)]
+                cache = KVCacheAllocator(1, 16)
+                simulator = Simulator(ListGenerator(requests), queue, ReplicaScheduler(),
+                                      cache, FixedPredictor(cache))
+                simulator.run()
+                self.assertEqual(queue.boundary_order[0], first_kind)
+                self.assertEqual([record.request_ids for record in simulator.batch_records],
+                                 [(9,), (1,)])
+                self.assertAlmostEqual(simulator.batch_records[1].start_time, 0.1)
+                self.assertAlmostEqual(requests[1].completed_at, 0.2)
+                self.assertEqual(cache.cached_tokens, {})
+
     def test_staggered_workload_replaces_completed_requests(self):
         cache = KVCacheAllocator(total_blocks=256, block_size=16)
         predictor = FixedPredictor(cache)
