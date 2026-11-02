@@ -29,7 +29,7 @@ Chunked prefill, prefix caching, preemption, eviction, alternative scheduling po
 
 ## Dependencies and prerequisites
 
-Phase 00 is recorded as completed in its build file and its check outcomes are in the build log. Its context and log still contain stale pending-status statements; report that documentation inconsistency as a separate follow-up, preserving historical evidence. It does not define phase 01 behavior.
+Phase 00 is recorded as completed in its build file and its check outcomes are in the build log. It does not define phase 01 behavior.
 
 Use the existing Python 3.10+ environment and bundled profiling data. No new dependency or external system is planned. Before implementation, read the phase sources and agree on the first independently verifiable task.
 
@@ -46,7 +46,7 @@ Prefer existing modules. New modules or tests should be introduced only when nee
 
 ## Decisions and approval gate
 
-The user approved the scope, scheduling rules, built-in scenarios, and this build-file path. Exact scenario names, CLI syntax, empty-workload reporting, and zero-duration throughput handling are unresolved implementation details; settle and document them before their tests are written. Do not invent passing evidence for them.
+The user approved the scope, scheduling rules, built-in scenarios, and this build-file path. Scenario names, CLI syntax, and empty- and zero-duration throughput handling were settled during implementation; see the [phase context](../context/phase-01-multi-request-continuous-batching-context.md) and [README](../../README.md#python-experiment-results).
 
 Obtain explicit approval to begin phase 01. The user remains the application-code implementer; the assistant provides explanations, pseudocode, review, and permitted verification. Writing a complete implementation or modifying application code requires an explicit request. Create `harness/context/phase-01-multi-request-continuous-batching-context.md` only when the phase begins, and record material decisions there. Follow build-log instructions when recording observed progress.
 
@@ -86,7 +86,7 @@ Run from the repository root during the approved implementation phase:
 git diff --check
 ```
 
-Scenario-specific CLI commands are unresolved until the interface is chosen. Record the actual commands used for each implemented scenario. The predictor test command checks regression only; fixed-duration doubles establish exact scheduling and metric expectations. No commands in this plan are evidence that a check has passed.
+Scenario-specific CLI commands use `--scenario simultaneous` or `--scenario staggered`; see the build log for observed outcomes. The predictor test command checks regression only; fixed-duration doubles establish exact scheduling and metric expectations. No commands in this plan are evidence that a check has passed.
 
 ## Reliability, observability, and recovery
 

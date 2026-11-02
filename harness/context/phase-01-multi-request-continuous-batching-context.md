@@ -10,5 +10,4 @@
 
 ## Open matters
 
-- The phase 00 build file says `Completed`, while its context and the build-log summary still say handoff/status reconciliation is pending. Preserve the historical evidence and resolve the documentation discrepancy separately. Sources: [phase 00 plan](../build/phase-00-baseline-verification.md) and [build log](../build-log.md).
 - Timing remains predictor-based rather than hardware-calibrated; the baseline has neither cache preemption nor an eviction policy. A workload can stall when capacity prevents progress, and in-memory batch-record cost at larger workload sizes has not been measured. Sources: [README](../../README.md#predictor), [phase plan](../build/phase-01-multi-request-continuous-batching.md), and [simulator](../../simulator/simulator.py).

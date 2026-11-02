@@ -23,7 +23,6 @@
   The [build log](../build-log.md) records the observed checks and environment;
   their results do not establish predictive accuracy on hardware. No
   discrepancy was observed in the sample's documented reporting.
-- The [phase 00 build plan](../build/phase-00-baseline-verification.md) remains
-  the source of scope and planned checks, and still says `Not started`. Status
-  reconciliation and handoff review remain open. No phase 01 scope has been
-  established; do not infer it from the successful baseline checks.
+- The [phase 00 build plan](../build/phase-00-baseline-verification.md) owns
+  its scope and planned checks. The user marked the phase complete and approved
+  a separate [phase 01 plan](../build/phase-01-multi-request-continuous-batching.md).

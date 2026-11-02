@@ -8,8 +8,8 @@ and unresolved context belong in the linked phase context.
 
 | Phase | Status | Branch | Started | Completed | Evidence | Blockers |
 |---|---|---|---|---|---|---|
-| [00: Baseline verification](build/phase-00-baseline-verification.md) | Verification recorded; handoff pending | `main` (at initialization) | 2026-11-01 | — | [Context](context/phase-00-baseline-verification-context.md); verification entry below | Build plan status and handoff review remain outstanding. |
-| [01: Multi-request inference and continuous batching](build/phase-01-multi-request-continuous-batching.md) | In progress | `feat/multi-request-and-continuous-batching` | 2026-11-01 | — | [Context](context/phase-01-multi-request-continuous-batching-context.md); acceptance entry below | Human handoff review and phase status reconciliation pending. |
+| [00: Baseline verification](build/phase-00-baseline-verification.md) | Complete | `main` (at initialization) | 2026-11-01 | 2026-11-01 | [Context](context/phase-00-baseline-verification-context.md); verification and reconciliation entries below | None recorded. |
+| [01: Multi-request inference and continuous batching](build/phase-01-multi-request-continuous-batching.md) | Complete | `feat/multi-request-and-continuous-batching` | 2026-11-01 | 2026-11-02 | [Context](context/phase-01-multi-request-continuous-batching-context.md); acceptance and reconciliation entries below | None recorded. |
 
 ## Activity
 
@@ -69,3 +69,37 @@ and unresolved context belong in the linked phase context.
 - **Blockers:** No implementation or test blocker observed; formal handoff review and status reconciliation remain pending. The separate phase 00 log/plan status discrepancy remains unresolved.
 - **Next action:** Present the phase 01 acceptance results for human review. Do not start phase 02 implicitly.
 - **Evidence references:** [Phase plan](build/phase-01-multi-request-continuous-batching.md), [phase context](context/phase-01-multi-request-continuous-batching-context.md), [simulator tests](../tests/test_simulator.py), [metrics tests](../tests/test_metrics.py), [CLI tests](../tests/test_cli.py), and [README](../README.md). Environment: Python 3.12.6, NumPy 2.5.4, pandas 3.1.0, scikit-learn 1.9.1.
+
+## 2026-11-02 10:01 MYT (UTC+08:00) — Phase 00: Status reconciliation
+
+- **Status:** `Verification recorded; handoff pending` → `Complete`. This corrects the phase summary and supersedes the status-pending statements in the 2026-11-01 baseline verification entry.
+- **Branch:** `feat/multi-request-and-continuous-batching`, observed with `git branch --show-current`; phase 00 verification was previously recorded on `main`.
+- **Authorized scope:** The user requested document reconciliation; phase 00 scope remains in its [build plan](build/phase-00-baseline-verification.md).
+- **Changes:** Updated the current summary and corrected stale phase context in a separate documentation step; no application behavior changed.
+- **Red:** Not applicable; this is status reconciliation of a baseline-only phase.
+- **Green:** Not rerun for phase 00 separately; the 2026-11-01 entry records the focused predictor and simulator checks and their results.
+- **Refactor:** None; no application code changed in this reconciliation.
+- **Verification:** Reviewed the existing phase 00 evidence and plan. The current repository full suite, `.\.venv\Scripts\python.exe -m unittest discover -s tests`, passed 35 tests; this later run does not replace the historical phase 00 evidence.
+- **Review:** The user previously marked phase 00 complete after receiving the baseline verification and proceeded to phase 01; the plan records `Completed`. No separate review artifact was found.
+- **Operational evidence:** No deployment, external service, or recovery procedure was involved.
+- **Limitations:** Predictor timings remain simulated estimates, not hardware validation. The original phase 00 checks and their limitations remain in the historical entry.
+- **Blockers:** None recorded for phase 00.
+- **Next action:** No phase 00 work is authorized by this correction.
+- **Evidence references:** [Phase 00 plan](build/phase-00-baseline-verification.md), [phase 00 context](context/phase-00-baseline-verification-context.md), and the 2026-11-01 verification entry above.
+
+## 2026-11-02 10:01 MYT (UTC+08:00) — Phase 01: Handoff acceptance and status reconciliation
+
+- **Status:** `In progress` → `Complete`. This supersedes the pending-review and plan-status statements in the 2026-11-02 02:57 acceptance entry; the user subsequently marked the plan completed in commit `1d05436`.
+- **Branch:** `feat/multi-request-and-continuous-batching`, observed with `git branch --show-current`.
+- **Authorized scope:** The user requested reconciliation and confirmed review and acceptance of the phase 01 results and documented limitations.
+- **Changes:** Updated the current summary; corrected stale statements in the plan and contexts in a separate documentation step. No application or test code changed in this reconciliation.
+- **Red:** Not applicable to this documentation correction. The earlier acceptance entry preserves the observed CLI red check and prior failures.
+- **Green:** Focused checks were not rerun for this correction; their observed results remain in the 2026-11-02 02:57 entry.
+- **Refactor:** None; no application code changed.
+- **Verification:** Reviewed the phase plan, context, build log, current repository status, and commit history. `.\.venv\Scripts\python.exe -m unittest discover -s tests` passed all 35 tests. Earlier acceptance evidence records the focused tests, three predictor-backed scenarios, and whitespace check.
+- **Review:** The user explicitly confirmed having reviewed and accepted the phase 01 results and documented limitations during this reconciliation. No separate code-review artifact was found.
+- **Operational evidence:** No deployment, external service, credentials, or recovery procedure was involved in this reconciliation.
+- **Limitations:** Predictor estimates are not hardware measurements; preemption and eviction are excluded; large-workload batch-record memory cost is unmeasured. See [phase context](context/phase-01-multi-request-continuous-batching-context.md) and the acceptance entry.
+- **Blockers:** None recorded for phase 01. Phase 02 scope and authorization are not established by this sign-off.
+- **Next action:** Await the user's direction for the next milestone.
+- **Evidence references:** [Phase 01 plan](build/phase-01-multi-request-continuous-batching.md), [phase 01 context](context/phase-01-multi-request-continuous-batching-context.md), commit `1d05436`, and the 2026-11-02 02:57 acceptance entry above.
