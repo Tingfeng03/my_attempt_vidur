@@ -10,6 +10,7 @@ and unresolved context belong in the linked phase context.
 |---|---|---|---|---|---|---|
 | [00: Baseline verification](build/phase-00-baseline-verification.md) | Complete | `main` (at initialization) | 2026-11-01 | 2026-11-01 | [Context](context/phase-00-baseline-verification-context.md); verification and reconciliation entries below | None recorded. |
 | [01: Multi-request inference and continuous batching](build/phase-01-multi-request-continuous-batching.md) | Complete | `feat/multi-request-and-continuous-batching` | 2026-11-01 | 2026-11-02 | [Context](context/phase-01-multi-request-continuous-batching-context.md); acceptance and reconciliation entries below | None recorded. |
+| [02: Baseline scheduling policies and workload evaluation](build/phase-02-baseline-scheduling-and-workloads.md) | In progress | `feat/baseline-scheduling-and-workload-evaluation` | 2026-11-02 | — | [Context](context/phase-02-baseline-scheduling-and-workloads-context.md); phase start entry below | None recorded. |
 
 ## Activity
 
@@ -103,3 +104,20 @@ and unresolved context belong in the linked phase context.
 - **Blockers:** None recorded for phase 01. Phase 02 scope and authorization are not established by this sign-off.
 - **Next action:** Await the user's direction for the next milestone.
 - **Evidence references:** [Phase 01 plan](build/phase-01-multi-request-continuous-batching.md), [phase 01 context](context/phase-01-multi-request-continuous-batching-context.md), commit `1d05436`, and the 2026-11-02 02:57 acceptance entry above.
+
+## 2026-11-02 13:11 MYT (UTC+08:00) — Phase 02: Authorization and guided start
+
+- **Status:** `Not started` → `In progress`. The user approved the phase plan and authorized beginning implementation.
+- **Branch:** `feat/baseline-scheduling-and-workload-evaluation`, observed with `git branch --show-current`.
+- **Authorized scope:** The [phase plan](build/phase-02-baseline-scheduling-and-workloads.md) covers four scheduling policies, expanded workloads, TBT, and comparative evaluation; application implementation remains human-led.
+- **Changes:** The plan status and [phase context](context/phase-02-baseline-scheduling-and-workloads-context.md) were updated in a separate step before this log entry. No application code or tests were changed.
+- **Red:** Not yet run. No new policy test has been written for phase 02.
+- **Green:** Not yet applicable to a new policy. The existing focused simulator test command below passed as a starting baseline.
+- **Refactor:** None; implementation has not begun.
+- **Verification:** `.\.venv\Scripts\python.exe -m unittest discover -s tests -p test_simulator.py` passed 17 tests. These existing tests do not establish phase 02 policy behavior.
+- **Review:** No phase 02 implementation or review finding exists yet.
+- **Operational evidence:** No deployment or external service was involved.
+- **Limitations:** New policies, workloads, TBT, and evaluation have not been implemented or verified. Predictor timings remain estimates as described in the phase 01 context.
+- **Blockers:** None recorded.
+- **Next action:** Guide the user through a focused arrival-ordered versus FCFS test and the minimal policy-selection implementation.
+- **Evidence references:** [Phase plan](build/phase-02-baseline-scheduling-and-workloads.md), [phase context](context/phase-02-baseline-scheduling-and-workloads-context.md), and [simulator tests](../tests/test_simulator.py).
