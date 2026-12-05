@@ -10,7 +10,7 @@ and unresolved context belong in the linked phase context.
 |---|---|---|---|---|---|---|
 | [00: Baseline verification](build/phase-00-baseline-verification.md) | Complete | `main` (at initialization) | 2026-11-01 | 2026-11-01 | [Context](context/phase-00-baseline-verification-context.md); verification and reconciliation entries below | None recorded. |
 | [01: Multi-request inference and continuous batching](build/phase-01-multi-request-continuous-batching.md) | Complete | `feat/multi-request-and-continuous-batching` | 2026-11-01 | 2026-11-02 | [Context](context/phase-01-multi-request-continuous-batching-context.md); acceptance and reconciliation entries below | None recorded. |
-| [02: Baseline scheduling policies and workload evaluation](build/phase-02-baseline-scheduling-and-workloads.md) | In progress | `feat/baseline-scheduling-and-workload-evaluation` | 2026-11-02 | — | [Context](context/phase-02-baseline-scheduling-and-workloads-context.md); phase start entry below | None recorded. |
+| [02: Run a 1,000-request workload locally](build/phase-02-baseline-scheduling-and-workloads.md) | Complete | `feat/baseline-scheduling-and-workload-evaluation` | 2026-11-02 | 2026-12-05 | [Context](context/phase-02-baseline-scheduling-and-workloads-context.md) and closeout entry below | None recorded. |
 
 ## Activity
 
@@ -121,3 +121,20 @@ and unresolved context belong in the linked phase context.
 - **Blockers:** None recorded.
 - **Next action:** Guide the user through a focused arrival-ordered versus FCFS test and the minimal policy-selection implementation.
 - **Evidence references:** [Phase plan](build/phase-02-baseline-scheduling-and-workloads.md), [phase context](context/phase-02-baseline-scheduling-and-workloads-context.md), and [simulator tests](../tests/test_simulator.py).
+
+## 2026-12-05 22:23 MYT (UTC+08:00) — Phase 02: Standalone verification and closeout
+
+- **Status:** `In progress` → `Complete`.
+- **Branch:** `feat/baseline-scheduling-and-workload-evaluation`, observed with `git branch --show-current`.
+- **Authorized scope:** The user approved a standalone 1,000-request run and requested closeout after reporting a successful run of the verification command. This supersedes the four-policy scope in the 2026-11-02 start entry. [Revised Phase 02 build](build/phase-02-baseline-scheduling-and-workloads.md)
+- **Changes:** Added the deterministic fixture and its generator, CSV loader, and verification runner during the phase. At closeout, repaired the generator's repository-root path after the helper moved into `harness/phase-02-helper/`. The roadmap, build, and context now describe the accepted harness entry point.
+- **Red:** During fixture development, `.\.venv\Scripts\python.exe -B -m unittest discover -s tests` reported three failures and four errors when a draft loop appended the workload to the built-in scenarios. Duplicate request IDs caused the simulator errors. The user removed that loop before closeout. The moved-generator path issue was identified by inspecting its parent-directory expression.
+- **Green:** `.\.venv\Scripts\python.exe -B harness/phase-02-helper/generate_phase_02_workload.py` regenerated the root CSV byte for byte, verified with SHA-256 using PowerShell `Get-FileHash`. `.\.venv\Scripts\python.exe -B harness/phase-02-helper/verify_phase_02_workload.py` completed all 1,000 requests exactly once with 20,000 output tokens and the expected output count for each request. All 899 batches respected both limits. Eight of the first 20 eligible requests queued. KV occupancy peaked at 1,211 of 4,096 blocks, then returned to zero when the queues drained.
+- **Refactor:** The helpers isolate fixture generation and verification from simulator application code.
+- **Verification:** `.\.venv\Scripts\python.exe -B -m unittest discover -s tests` passed all 35 tests. `.\.venv\Scripts\python.exe -B -m unittest discover -s tests -p test_simulator.py -k exhausted_cache` passed the deliberate cache-stall case. `.\.venv\Scripts\python.exe -B -m simulator`, the same command with `--scenario simultaneous`, and the same command with `--scenario staggered` each exited successfully and released all cache allocations. A Python stdin probe through `.\.venv\Scripts\python.exe -B -` checked the CSV arrival boundary, file order, fresh requests, a bad header, a nonnumeric ID, an incomplete row, and a row with an extra column. The scale run measured 40.172 simulated seconds, 497.85 output tokens per simulated second, and 36.65 seconds of local verification wall time.
+- **Review:** The user reported running the verification successfully and authorized the closeout. Reviewed the harness results against the revised acceptance criteria and resolved the generator path finding.
+- **Operational evidence:** The fixture regenerated to repository `data/workloads/` with identical SHA-256 `C40A3FE0E23FD194C2E1BED48715885816962FD3C7444C2D542ECE79692A99AE`. The run used the bundled Llama 2 7B A100 profiles and a local quota of 4,096 blocks of 16 tokens.
+- **Limitations:** The workload is synthetic and peak occupancy stayed below the configured quota. vLLM parity, cache preemption under pressure, and hardware timing accuracy are planned for later phases.
+- **Blockers:** None.
+- **Next action:** Obtain user approval to begin Phase 03 and capture the vLLM reference workload.
+- **Evidence references:** [Phase 02 build](build/phase-02-baseline-scheduling-and-workloads.md), [phase context](context/phase-02-baseline-scheduling-and-workloads-context.md), [fixture](../data/workloads/phase-02-development.csv), and [verification runner](phase-02-helper/verify_phase_02_workload.py).

@@ -6,14 +6,14 @@ The goal of this cycle is a CPU-runnable, single-replica inference simulator tha
 
 Phases 00 and 01 established the predictor integration and a deterministic single-replica event loop. Phase 01 already handles arrivals during a batch, first-token generation at final prefill, block allocation and release, and request and batch observations. Its arrival-ordered scheduler can mix a new prefill with a returning decode. Keep that behavior available as a regression case. [Phase 01 plan](harness/build/phase-01-multi-request-continuous-batching.md) · [Phase 01 context](harness/context/phase-01-multi-request-continuous-batching-context.md)
 
-Phases 02–04 below are proposed. The existing Phase 02 was authorized to compare four scheduling policies. Its recorded work covers planning and starting checks. This roadmap proposes replacing that scope with workload input and a working run at the target scale. The simulator's batch limits still apply to each scheduling step. [Existing Phase 02 build](harness/build/phase-02-baseline-scheduling-and-workloads.md) · [Build log](harness/build-log.md)
+The revised Phase 02 establishes a local run at the target scale. Phases 03 and 04 build on that run to compare the simulator with vLLM. [Phase 02 build](harness/build/phase-02-baseline-scheduling-and-workloads.md) · [Build log](harness/build-log.md)
 
 ## Phase 02 — Run a 1,000-request workload locally
 
-**Deliverable.** One documented CLI command accepts a workload file and runs the existing scheduler, allocator, and Vidur-based predictor. Each row supplies a unique request ID, arrival offset, prompt length, and output length. File order breaks arrival ties.
+**Deliverable.** A standalone verification command reads the development CSV and runs the existing scheduler, allocator, and Vidur-based predictor. Each row supplies a unique request ID, arrival offset, prompt length, and output length. File order breaks arrival ties.
 
 - Supply a reproducible development workload with mixed prompt and output lengths, staggered arrivals, and bursts that produce both multi-request batches and waiting requests. Use a feasible cache capacity and record it with the workload.
-- Report submitted and completed counts, generated tokens, simulated duration, output tokens per second, and actual CPU-run wall time. Make detailed batch output selectable so the ordinary command produces a readable summary.
+- Report submitted and completed counts, generated tokens, simulated duration, output tokens per second, peak and remaining KV blocks, and local wall time.
 - **Acceptance.** A fresh run completes at least 1,000 distinct requests exactly once. Each produces its specified output count, every batch respects its limits, the queue drains, and all request-owned KV blocks are released. Record the command, workload, configuration, and observed runtime. Keep the Phase 01 regressions passing.
 
 ## Phase 03 — Match vLLM scheduling and KV-cache behavior under load
