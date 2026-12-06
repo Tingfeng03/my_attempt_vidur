@@ -1,5 +1,6 @@
 """Capture Phase 03 vLLM scheduling for the smoke or a reference CSV."""
 
+from array import array
 import csv
 from gzip import compress, decompress
 from hashlib import sha256
@@ -11,6 +12,7 @@ from pathlib import Path
 from platform import python_version
 from tempfile import TemporaryDirectory
 from time import perf_counter, sleep
+from statistics import median
 
 import modal
 
@@ -118,7 +120,7 @@ def build_dummy_engine(model_dir: str):
     ))
 
 
-def capture_workload(engine, requests):
+def capture_workload(engine, requests, *, arrival_groups=None):
     from vllm import SamplingParams
 
     scheduler = engine.scheduler[0]
@@ -131,7 +133,8 @@ def capture_workload(engine, requests):
     preempted = []
     records = []
     # Python's stable sort preserves CSV order within each arrival cohort.
-    pending = iter(sorted(requests, key=lambda request: request["arrival_seconds"]))
+    pending = iter(sorted(requests, key=lambda request: request["arrival_seconds"])
+                   if arrival_groups is None else ())
     next_request = next(pending, None)
     start = perf_counter()
 
@@ -174,21 +177,28 @@ def capture_workload(engine, requests):
     scheduler._preempt_by_recompute = observe_preempt
     scheduler.schedule = observe_schedule
     try:
-        while next_request is not None or engine.has_unfinished_requests():
+        def enqueue(request):
+            engine.add_request(
+                request["request_id"],
+                {"prompt_token_ids": [PROMPT_TOKEN_ID] * request["prompt_tokens"]},
+                SamplingParams(n=1, temperature=0, max_tokens=request["output_tokens"],
+                               ignore_eos=True, detokenize=False),
+            )
+
+        by_id = {request["request_id"]: request for request in requests}
+        while (next_request is not None or engine.has_unfinished_requests()
+               or (arrival_groups is not None and len(records) < len(arrival_groups))):
+            if arrival_groups is not None:
+                if len(records) >= len(arrival_groups):
+                    raise RuntimeError("Diagnostic replay outlasted its timed run")
+                for request_id in arrival_groups[len(records)]:
+                    enqueue(by_id[request_id])
             while next_request is not None and next_request["arrival_seconds"] <= perf_counter() - start:
-                engine.add_request(
-                    next_request["request_id"],
-                    {"prompt_token_ids": [PROMPT_TOKEN_ID] * next_request["prompt_tokens"]},
-                    SamplingParams(
-                        n=1,
-                        temperature=0,
-                        max_tokens=next_request["output_tokens"],
-                        ignore_eos=True,
-                        detokenize=False,
-                    ),
-                )
+                enqueue(next_request)
                 next_request = next(pending, None)
             if not engine.has_unfinished_requests():
+                if arrival_groups is not None:
+                    raise RuntimeError("Diagnostic replay had no work at a timed step")
                 if next_request is None:
                     break
                 sleep(max(0.0, next_request["arrival_seconds"] - (perf_counter() - start)))
@@ -210,6 +220,9 @@ def capture_workload(engine, requests):
                 ],
             })
             record = records[-1]
+            if arrival_groups is not None:
+                record["outputs"] = [(output.request_id, len(output.outputs[0].token_ids),
+                                      output.finished) for output in outputs]
             if not (record["selected"] or record["preempted_ids"] or record["completed"]):
                 raise RuntimeError(f"The reference engine stalled at scheduler step {step}")
     finally:
@@ -288,8 +301,17 @@ def run_smoke(reference: bool, requests, csv_digest: str | None, block_override:
 
 
 @app.local_entrypoint()
-def main(reference: bool = False, output_dir: str = "", workload_csv: str = "", block_override: int = 0):
+def main(reference: bool = False, output_dir: str = "", workload_csv: str = "",
+         block_override: int = 0, phase_04_series: bool = False,
+         development_csv: str = "", freeze: str = "", expected_gpu: str = ""):
     """Run the two-request smoke or capture a paced CSV workload on the pinned model."""
+    if phase_04_series:
+        if not all((development_csv, workload_csv, output_dir)) or block_override:
+            raise ValueError("Phase 04 requires both CSVs, an output directory, and standard capacity")
+        phase_04(development_csv, workload_csv, output_dir, freeze, expected_gpu)
+        return
+    if expected_gpu:
+        raise ValueError("--expected-gpu requires --phase-04-series")
     destination = Path(output_dir) if output_dir else None
     if destination is not None and destination.exists():
         raise FileExistsError(f"Choose a new output directory: {destination}")
@@ -313,3 +335,212 @@ def main(reference: bool = False, output_dir: str = "", workload_csv: str = "", 
         (destination / "manifest.json").write_text(manifest_json, encoding="utf-8")
         (destination / "decisions.jsonl").write_text(decisions_jsonl, encoding="utf-8")
         print(f"Wrote vLLM capture to {destination}")
+
+
+def time_workload(engine, requests, *, collect=True, paced=True):
+    """Drive the same engine loop with optional scalar timing observations."""
+    from vllm import SamplingParams
+
+    scheduler = engine.scheduler[0]
+    original_enqueue = scheduler.add_seq_group
+    cache = scheduler.block_manager
+    capacity = cache.get_num_free_gpu_blocks()
+    arrival_ids, arrival_offsets = [], array("d")
+    step_arrivals, step_output_ends = array("I"), array("I")
+    step_starts, step_ends = array("d"), array("d")
+    output_ids, cumulative_counts, finished_flags = [], array("I"), array("B")
+    pending = iter(sorted(requests, key=lambda request: request["arrival_seconds"]))
+    next_request = next(pending, None)
+
+    def observe_enqueue(group):
+        original_enqueue(group)
+        offset = perf_counter() - start
+        arrival_ids.append(group.request_id)
+        arrival_offsets.append(offset)
+
+    if collect:
+        scheduler.add_seq_group = observe_enqueue
+    start = perf_counter()
+    try:
+        while next_request is not None or engine.has_unfinished_requests():
+            while next_request is not None and (
+                not paced or next_request["arrival_seconds"] <= perf_counter() - start
+            ):
+                engine.add_request(
+                    next_request["request_id"],
+                    {"prompt_token_ids": [PROMPT_TOKEN_ID] * next_request["prompt_tokens"]},
+                    SamplingParams(n=1, temperature=0, ignore_eos=True, detokenize=False,
+                                   max_tokens=next_request["output_tokens"]),
+                )
+                next_request = next(pending, None)
+            if not engine.has_unfinished_requests():
+                if next_request is not None:
+                    sleep(max(0.0, next_request["arrival_seconds"] - (perf_counter() - start)))
+                continue
+            if collect:
+                started = perf_counter() - start
+                outputs = engine.step()
+                finished = perf_counter() - start
+                for output in outputs:
+                    output_ids.append(output.request_id)
+                    cumulative_counts.append(len(output.outputs[0].token_ids))
+                    finished_flags.append(output.finished)
+                step_arrivals.append(len(arrival_ids))
+                step_starts.append(started)
+                step_ends.append(finished)
+                step_output_ends.append(len(output_ids))
+            else:
+                engine.step()
+        elapsed = perf_counter() - start
+    finally:
+        scheduler.add_seq_group = original_enqueue
+    if cache.get_num_free_gpu_blocks() != capacity or cache.block_tables:
+        raise RuntimeError("Timed engine did not release its KV cache")
+    steps = []
+    previous = 0
+    for arrival_count, started, finished, stop in zip(
+        step_arrivals, step_starts, step_ends, step_output_ends, strict=True,
+    ):
+        outputs = [(output_ids[index], cumulative_counts[index], bool(finished_flags[index]))
+                   for index in range(previous, stop)]
+        steps.append((arrival_count, started, finished, outputs))
+        previous = stop
+    return {"arrivals": list(zip(arrival_ids, arrival_offsets, strict=True)),
+            "steps": steps, "elapsed": elapsed}
+
+
+def profile_replay(engine, requests, timed, *, profile):
+    import torch
+
+    arrivals = timed["arrivals"]
+    groups = []
+    previous = 0
+    for stop, _, _, _ in timed["steps"]:
+        groups.append([request_id for request_id, _ in arrivals[previous:stop]])
+        previous = stop
+    if previous != len(arrivals):
+        raise RuntimeError("Timing capture has arrivals after its final step")
+    events = []
+
+    def before_forward(*_):
+        start = torch.cuda.Event(enable_timing=True)
+        end = torch.cuda.Event(enable_timing=True)
+        start.record()
+        events.append((start, end))
+
+    def after_forward(*_):
+        events[-1][1].record()
+
+    hooks = []
+    if profile:
+        model = engine.model_executor.driver_worker.model_runner.model
+        hooks = [model.register_forward_pre_hook(before_forward),
+                 model.register_forward_hook(after_forward)]
+    try:
+        _, records = capture_workload(engine, requests, arrival_groups=groups)
+    finally:
+        for hook in hooks:
+            hook.remove()
+    if len(records) != len(timed["steps"]):
+        raise RuntimeError("Timed and diagnostic step counts differ")
+    selected = []
+    for record, (_, _, _, outputs) in zip(records, timed["steps"]):
+        if sorted(record["outputs"]) != sorted(outputs):
+            raise RuntimeError(f"Diagnostic output diverged at step {record['step']}")
+        if record["selected"]:
+            selected.append(record)
+    if profile:
+        torch.cuda.synchronize()
+        if len(events) != len(selected):
+            raise RuntimeError("Expected one GPU forward per nonempty batch")
+        for record, (start, end) in zip(selected, events):
+            record["forward_seconds"] = start.elapsed_time(end) / 1000
+    return records
+
+
+@app.function(image=image, gpu="A100-80GB", timeout=1200)
+def run_phase_04(development, requests, digest, profile, expected_gpu=""):
+    import torch
+    import transformers
+    import vllm
+    from vllm import EngineArgs, LLMEngine
+
+    if vllm.__version__ != VLLM_VERSION:
+        raise RuntimeError(f"Expected vLLM {VLLM_VERSION}, got {vllm.__version__}")
+    gpu = torch.cuda.get_device_name(0)
+    if expected_gpu and gpu != expected_gpu:
+        raise RuntimeError(f"Expected GPU {expected_gpu!r}, got {gpu!r}")
+    engine = LLMEngine.from_engine_args(EngineArgs(
+        model=MODEL, revision=MODEL_REVISION, tokenizer_revision=MODEL_REVISION,
+        **ENGINE_OPTIONS,
+    ))
+    capacity = engine.scheduler[0].block_manager.get_num_free_gpu_blocks()
+    time_workload(engine, development, collect=False)
+    cohorts = [development[index:index + 25] for index in range(0, 100, 25)]
+    probe = []
+    for modes in ((False, True), (True, False), (False, True)):
+        pair = {}
+        for collect in modes:
+            pair["on" if collect else "off"] = sum(
+                time_workload(engine, cohort, collect=collect, paced=False)["elapsed"]
+                for cohort in cohorts
+            )
+        probe.append(pair)
+    slowdown = median(pair["on"] / pair["off"] - 1 for pair in probe)
+    if slowdown > 0.02:
+        raise RuntimeError(f"Collector median slowdown {slowdown:.2%} exceeds 2%: {probe}")
+    print(f"Collector median slowdown: {slowdown:.2%}", flush=True)
+    manifest = {
+        "mode": "reference", "workload_hash_source": "csv", "workload_sha256": digest,
+        "image": IMAGE, "model": MODEL, "model_revision": MODEL_REVISION,
+        "tokenizer_revision": MODEL_REVISION, "vllm": vllm.__version__,
+        "gpu": gpu, "torch": torch.__version__,
+        "cuda": torch.version.cuda, "python": python_version(),
+        "transformers": transformers.__version__, "engine_options": ENGINE_OPTIONS,
+        "attention_backend": engine.model_executor.driver_worker.model_runner.attn_backend.get_name(),
+        "starting_free_blocks": capacity, "prompt_token_id": PROMPT_TOKEN_ID,
+        "collector_probe": probe, "collector_median_slowdown": slowdown,
+        "collector_format": "flat-buffers",
+        "capture_kind": "development" if profile else "held-out",
+    }
+    timed_runs = []
+    for index in range(1, 4):
+        timed_runs.append(time_workload(engine, requests))
+        print(f"Completed lightweight timing run {index}/3", flush=True)
+    runs = []
+    for index, timed in enumerate(timed_runs, start=1):
+        decisions = profile_replay(engine, requests, timed, profile=profile)
+        runs.append({"timing": timed, "decisions": decisions})
+        print(f"Matched diagnostic run {index}/3", flush=True)
+    return compress(json.dumps({"manifest": manifest, "runs": runs}).encode("utf-8"))
+
+
+def phase_04(development_csv: str, workload_csv: str, output_dir: str, freeze: str = "",
+             expected_gpu: str = ""):
+    """Capture one three-run Phase 04 series."""
+    destination = Path(output_dir)
+    if destination.exists():
+        raise FileExistsError(f"Choose a new output directory: {destination}")
+    development, development_digest = read_workload(Path(development_csv))
+    workload, digest = read_workload(Path(workload_csv))
+    profile = digest == development_digest
+    if len(development) != 1000 or len(workload) != 1000:
+        raise ValueError("Phase 04 requires 1,000 requests in each workload")
+    if not profile:
+        if not freeze:
+            raise ValueError("Freeze the development protocol before capturing a held-out run")
+        protocol = json.loads(Path(freeze).read_text(encoding="utf-8"))
+        if protocol["development_sha256"] != development_digest:
+            raise ValueError("Frozen protocol was calibrated against a different development CSV")
+    function = run_phase_04.with_options(secrets=[modal.Secret.from_name(HF_SECRET)])
+    bundle = json.loads(decompress(function.remote(development, workload, digest, profile, expected_gpu)))
+    destination.mkdir(parents=True)
+    for index, run in enumerate(bundle["runs"], start=1):
+        folder = destination / f"run-{index}"
+        folder.mkdir()
+        (folder / "manifest.json").write_text(json.dumps(bundle["manifest"], indent=2), encoding="utf-8")
+        (folder / "timing.json").write_text(json.dumps(run["timing"]), encoding="utf-8")
+        with (folder / "decisions.jsonl").open("w", encoding="utf-8") as output:
+            for record in run["decisions"]:
+                output.write(json.dumps(record) + "\n")
+    print(f"Wrote three Phase 04 runs to {destination}")

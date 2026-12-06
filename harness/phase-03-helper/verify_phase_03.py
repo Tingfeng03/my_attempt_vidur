@@ -60,7 +60,8 @@ def verify_drain(sim: Simulator, expected: dict[str, int]) -> None:
         raise ValueError("The simulator did not drain its queues and release all KV blocks")
 
 
-def replay_capture(capture: Path, workload: CsvWorkload, *, pressure: bool = False) -> int:
+def replay_capture(capture: Path, workload: CsvWorkload, *, pressure: bool = False,
+                   predictor=None) -> int:
     manifest_path = capture / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     digest = sha256(workload.path.read_bytes()).hexdigest()
@@ -84,7 +85,8 @@ def replay_capture(capture: Path, workload: CsvWorkload, *, pressure: bool = Fal
     expected = {request_id: request.output_tokens for request_id, request in pending.items()}
 
     cache = KVCacheAllocator(capacity, block_size)
-    sim = Simulator(workload, EventQueue(), VLLMReplicaScheduler(), cache, FixedPredictor())
+    sim = Simulator(workload, EventQueue(), VLLMReplicaScheduler(), cache,
+                    FixedPredictor() if predictor is None else predictor)
     trace = capture / "decisions.jsonl"
     step = 0
     evicted = set()
