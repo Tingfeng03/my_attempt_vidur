@@ -11,7 +11,7 @@ and unresolved context belong in the linked phase context.
 | [00: Baseline verification](build/phase-00-baseline-verification.md) | Complete | `main` (at initialization) | 2026-11-01 | 2026-11-01 | [Context](context/phase-00-baseline-verification-context.md); verification and reconciliation entries below | None recorded. |
 | [01: Multi-request inference and continuous batching](build/phase-01-multi-request-continuous-batching.md) | Complete | `feat/multi-request-and-continuous-batching` | 2026-11-01 | 2026-11-02 | [Context](context/phase-01-multi-request-continuous-batching-context.md); acceptance and reconciliation entries below | None recorded. |
 | [02: Run a 1,000-request workload locally](build/phase-02-baseline-scheduling-and-workloads.md) | Complete | `feat/baseline-scheduling-and-workload-evaluation` | 2026-11-02 | 2026-12-05 | [Context](context/phase-02-baseline-scheduling-and-workloads-context.md) and closeout entry below | None recorded. |
-| [03: Match vLLM scheduling and KV-cache behavior](build/phase-03-vllm-scheduling-and-kv-cache.md) | In progress | `feat/baseline-scheduling-and-workload-evaluation` (at authorization) | 2026-12-05 | — | [Context](context/phase-03-vllm-scheduling-and-kv-cache-context.md), closeout review, and retention correction below | None observed. |
+| [03: Match vLLM scheduling and KV-cache behavior](build/phase-03-vllm-scheduling-and-kv-cache.md) | Complete | `feat/baseline-scheduling-and-workload-evaluation` | 2026-12-05 | 2026-12-06 | [Context](context/phase-03-vllm-scheduling-and-kv-cache-context.md) and closeout evidence below | None observed. |
 
 ## Activity
 
@@ -314,3 +314,20 @@ and unresolved context belong in the linked phase context.
 - **Blockers:** None observed.
 - **Next action:** Use the recorded acceptance evidence for Phase 03 closeout.
 - **Evidence references:** [Phase 03 build](build/phase-03-vllm-scheduling-and-kv-cache.md), the 16:56 closeout review, and the reference capture paths recorded above.
+
+## 2026-12-06 17:08 MYT (UTC+08:00) — Phase 03: Closeout accepted
+
+- **Status:** `In progress` → `Complete`.
+- **Branch:** `feat/baseline-scheduling-and-workload-evaluation`, observed with `git status --short --branch`.
+- **Authorized scope:** The user confirmed Phase 03 was done after reviewing the acceptance results and capture retention decision.
+- **Changes:** Updated the Phase 03 status and recorded the accepted handoff.
+- **Red:** Not applicable to status reconciliation. Earlier entries retain the observed failures and mismatch checks.
+- **Green:** The closeout review recorded exact parity across 1,222 development and 14 pressure decisions. The independent predictor run completed 1,000 requests, generated 20,000 output tokens, and recovered all 7,414 blocks.
+- **Refactor:** None.
+- **Verification:** Reviewed the 16:56 closeout evidence and 17:01 retention correction. `Test-Path -LiteralPath ... -PathType Leaf` confirmed both capture directories still contain their manifest and decision trace. `git diff --check` passed. The unit suite, Phase 02 regression, and standalone verifier were run in the closeout review and were not rerun for this status entry.
+- **Review:** The user confirmed closeout. The verified parity covers the captured configurations and workloads.
+- **Operational evidence:** The two capture bundles remain in their documented `.venv/phase-03-modal/` directories for reuse in this workspace.
+- **Limitations:** Predictor timing accuracy and held-out performance are Phase 04 work. A new checkout or environment rebuild may require preserving or recreating the captures.
+- **Blockers:** None.
+- **Next action:** Await the user's direction for Phase 04.
+- **Evidence references:** [Phase 03 build](build/phase-03-vllm-scheduling-and-kv-cache.md), [phase context](context/phase-03-vllm-scheduling-and-kv-cache-context.md), and the closeout review above.
