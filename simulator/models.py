@@ -32,6 +32,14 @@ class Batch:
 
 
 @dataclass(frozen=True)
+class SchedulingDecision:
+    """One scheduler call, including evictions when no batch can run."""
+
+    batch: Batch | None = None
+    preempted: tuple[Request, ...] = ()
+
+
+@dataclass(frozen=True)
 class BatchRecord:
     """Immutable snapshot of one scheduled batch, in simulated seconds."""
 
