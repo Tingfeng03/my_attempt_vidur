@@ -7,7 +7,7 @@ import unittest
 from simulator.event_queue import EventQueue
 from simulator.kv_cache import KVCacheAllocator
 from simulator.models import EventType, Request, RequestPhase
-from simulator.replica_scheduler import ReplicaScheduler
+from simulator.replica_scheduler import ReplicaScheduler, VLLMReplicaScheduler
 from simulator.request_generator import RequestGenerator
 from simulator.simulator import Simulator
 
@@ -259,6 +259,102 @@ class SimulatorTest(unittest.TestCase):
         self.assertEqual([request.request_id for request in batch.requests], [1, 3])
         self.assertEqual(sum(batch.num_tokens), 4096)
         self.assertNotIn(2, cache.cached_tokens)
+
+
+class VLLMReplicaSchedulerTest(unittest.TestCase):
+    def test_prefill_stops_at_the_first_request_over_token_budget(self):
+        prompts = [128, 256, 512, 768] * 3 + [128, 256]
+        requests = [Request(i, 0, prompt, 8) for i, prompt in enumerate(prompts, start=1)]
+        cache = KVCacheAllocator(7414, 16)
+
+        batch = VLLMReplicaScheduler().select_batch(requests, cache)
+
+        self.assertEqual([request.request_id for request in batch.requests], list(range(1, 11)))
+        self.assertEqual(batch.num_tokens, prompts[:10])
+        self.assertEqual(list(cache.cached_tokens), list(range(1, 11)))
+
+    def test_admitted_prefill_defers_live_decode(self):
+        requests = [Request(1, 0, 16, 3), Request(2, 0.05, 16, 1)]
+        cache = KVCacheAllocator(256, 16)
+        sim = Simulator(ListGenerator(requests), EventQueue(), VLLMReplicaScheduler(),
+                        cache, FixedPredictor(cache))
+
+        sim.run()
+
+        self.assertEqual([batch.request_ids for batch in sim.batch_records], [(1,), (2,), (1,), (1,)])
+        self.assertEqual(cache.cached_tokens, {})
+
+    def test_live_decode_occupies_the_only_sequence_slot(self):
+        running = Request(1, 0, 16, 2, RequestPhase.DECODE, 16, 1)
+        waiting = Request(2, 0, 16, 1)
+        cache = KVCacheAllocator(256, 16)
+        cache.reserve(running, 16)
+        scheduler = VLLMReplicaScheduler()
+        scheduler.MAX_BATCH_SIZE = 1
+
+        batch = scheduler.select_batch([running, waiting], cache)
+
+        self.assertEqual(batch.requests, [running])
+        self.assertEqual(batch.num_tokens, [1])
+        self.assertNotIn(waiting.request_id, cache.cached_tokens)
+
+    def test_prefill_stops_at_cache_watermark_and_falls_back_to_decode(self):
+        running = Request(1, 0, 16, 2, RequestPhase.DECODE, 16, 1)
+        waiting = [Request(2, 0, 1569, 1), Request(3, 0, 16, 1)]
+        cache = KVCacheAllocator(100, 16)
+        cache.reserve(running, 16)
+
+        batch = VLLMReplicaScheduler().select_batch([running, *waiting], cache)
+
+        self.assertEqual(batch.requests, [running])
+        self.assertEqual(cache.cached_tokens, {1: 17})
+
+    def test_decode_needs_a_free_block_even_when_its_tail_has_room(self):
+        running = Request(1, 0, 15, 2, RequestPhase.DECODE, 15, 1)
+        cache = KVCacheAllocator(1, 16)
+        cache.reserve(running, 15)
+
+        batch = VLLMReplicaScheduler().select_batch([running], cache)
+
+        self.assertIsNone(batch)
+        self.assertEqual(cache.cached_tokens, {1: 15})
+
+    def test_preempted_decodes_requeue_in_reverse_eviction_order(self):
+        running = [
+            Request(i, 0, 16, 3, RequestPhase.DECODE, 16, 1, first_token_at=0.1)
+            for i in range(1, 5)
+        ]
+        waiting = Request(5, 0.2, 16, 1)
+        cache = KVCacheAllocator(4, 16)
+        for request in running:
+            cache.reserve(request, 16)
+        sim = Simulator(ListGenerator([]), EventQueue(), VLLMReplicaScheduler(),
+                        cache, FixedPredictor(cache))
+        sim.waiting = [*running, waiting]
+
+        decision = sim.schedule_next_batch()
+
+        self.assertEqual(decision.batch.requests, running[:2])
+        self.assertEqual(decision.preempted, (running[3], running[2]))
+        self.assertEqual(sim.waiting, [running[2], running[3], waiting])
+        self.assertEqual(cache.cached_tokens, {1: 17, 2: 17})
+        for victim in decision.preempted:
+            self.assertEqual((victim.phase, victim.prefill_processed), (RequestPhase.WAITING, 0))
+            self.assertEqual((victim.decode_generated, victim.first_token_at), (1, 0.1))
+
+    def test_self_preemption_retries_and_recompute_preserves_first_token(self):
+        request = Request(1, 0, 15, 2)
+        cache = KVCacheAllocator(1, 16)
+        sim = Simulator(ListGenerator([request]), EventQueue(), VLLMReplicaScheduler(),
+                        cache, FixedPredictor(cache))
+
+        sim.run()
+
+        self.assertEqual([batch.scheduled_tokens for batch in sim.batch_records], [(15,), (16,)])
+        self.assertEqual(request.first_token_at, 0.1)
+        self.assertEqual(request.decode_generated, 2)
+        self.assertEqual(sim.completed_requests, [request])
+        self.assertEqual(cache.cached_tokens, {})
 
 
 if __name__ == "__main__":
