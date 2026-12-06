@@ -12,6 +12,7 @@ and unresolved context belong in the linked phase context.
 | [01: Multi-request inference and continuous batching](build/phase-01-multi-request-continuous-batching.md) | Complete | `feat/multi-request-and-continuous-batching` | 2026-11-01 | 2026-11-02 | [Context](context/phase-01-multi-request-continuous-batching-context.md); acceptance and reconciliation entries below | None recorded. |
 | [02: Run a 1,000-request workload locally](build/phase-02-baseline-scheduling-and-workloads.md) | Complete | `feat/baseline-scheduling-and-workload-evaluation` | 2026-11-02 | 2026-12-05 | [Context](context/phase-02-baseline-scheduling-and-workloads-context.md) and closeout entry below | None recorded. |
 | [03: Match vLLM scheduling and KV-cache behavior](build/phase-03-vllm-scheduling-and-kv-cache.md) | Complete | `feat/baseline-scheduling-and-workload-evaluation` | 2026-12-05 | 2026-12-06 | [Context](context/phase-03-vllm-scheduling-and-kv-cache-context.md) and closeout evidence below | None observed. |
+| [04: Held-out scheduling and timing validation](build/phase-04-held-out-timing-validation.md) | Complete | `feat/baseline-scheduling-and-workload-evaluation` | 2026-12-06 | 2026-12-07 | [Context](context/phase-04-held-out-timing-validation-context.md) and [accepted seed-406 report](../artifacts/phase-04/report-406.json) | None observed. |
 
 ## Activity
 
@@ -331,3 +332,29 @@ and unresolved context belong in the linked phase context.
 - **Blockers:** None.
 - **Next action:** Await the user's direction for Phase 04.
 - **Evidence references:** [Phase 03 build](build/phase-03-vllm-scheduling-and-kv-cache.md), [phase context](context/phase-03-vllm-scheduling-and-kv-cache-context.md), and the closeout review above.
+
+## 2026-12-07 05:04 MYT (UTC+08:00) — Phase 04: Closeout accepted
+
+- **Status:** `In progress` → `Complete`. This is the first Phase 04 entry in the build log and reconciles the earlier implementation and acceptance evidence.
+- **Branch:** `feat/baseline-scheduling-and-workload-evaluation`, observed with `git status --short --branch`.
+- **Authorized scope:** Compare the simulator with the pinned vLLM engine on a fresh 1,000-request workload, using recorded engine queue-entry offsets and the thresholds in the [Phase 04 build](build/phase-04-held-out-timing-validation.md). After reviewing the closeout evidence, the user confirmed this build-log update.
+- **Changes:** The phase added buffered timing capture, separate scheduling and KV-cache diagnostics, workload generation, and a batch-shape timing correction frozen before the seed-406 evaluation.
+- **Red:** The original seed-404 scoring run passed decision parity and missed inter-token gap and end-to-end latency limits. On the fresh seed-406 captures, the original predictor again missed both inter-token gap limits in all three runs. The baseline command below exited 1. [Original report archive](../artifacts/phase-04/archive/early-experiments.zip) · [Seed-406 baseline](../artifacts/phase-04/report-406-baseline.json)
+- **Green:** The frozen correction met every timing limit in all three seed-406 runs. The diagnostic replay matched 602, 613, and 591 scheduling calls, respectively. Each independent simulation completed 1,000 requests, produced all 18,386 expected tokens, and restored all 7,399 effective KV blocks.
+- **Refactor:** Archived superseded captures and exploratory helpers after verifying their checksums. Refit from the restored calibration archive reproduced the frozen correction and development scores exactly. Offline rescoring after cleanup reproduced the saved timing errors.
+- **Verification:** The 2026-12-07 closeout reran the candidate scorer and reproduced the retained report, apart from local wall times. The unit suite passed all 46 tests. The Phase 02 workload regression and Phase 03 development and pressure verifier passed. Both ZIP archives passed integrity checks, and `git diff --check` passed.
+- **Review:** The seed-406 workload digest differs from every development input in the frozen protocol. Worst absolute errors across the three accepted runs were 2.94% median and 3.09% p95 TTFT, 16.49% median and 20.33% p95 inter-token gap, 18.22% median and 22.30% p95 end-to-end latency, and 0.13% output throughput.
+- **Operational evidence:** The retained manifests identify the pinned engine configuration on A100 SXM4. The timing collector's median slowdown was 0.17% against a 2% limit. `git check-ignore -v -- artifacts/phase-04/report-406.json` confirmed the generated artifacts are ignored.
+- **Limitations:** The acceptance evidence covers the pinned single-replica setup and this workload distribution. Closeout revalidated the saved captures offline. A fresh checkout needs the local `artifacts/phase-04/` directory restored before offline scoring or refitting.
+- **Blockers:** None observed.
+- **Next action:** Await the user's direction after closeout.
+- **Evidence references:** [Phase 04 build](build/phase-04-held-out-timing-validation.md), [phase context](context/phase-04-held-out-timing-validation-context.md), [frozen candidate](../artifacts/phase-04/frozen-406.json), and [accepted report](../artifacts/phase-04/report-406.json).
+
+```powershell
+.\.venv\Scripts\python.exe -B harness/phase-04-helper/compare_timing.py score --freeze artifacts/phase-04/frozen.json --csv data/workloads/phase-04-held-out-406.csv --capture artifacts/phase-04/held-out-406 --report artifacts/phase-04/report-406-baseline.json
+.\.venv\Scripts\python.exe -B harness/phase-04-helper/refine_timing.py score --csv data/workloads/phase-04-held-out-406.csv --capture artifacts/phase-04/held-out-406 --candidate artifacts/phase-04/frozen-406.json --report .venv/phase04-closeout-20261207.json
+.\.venv\Scripts\python.exe -B -m unittest discover -s tests
+.\.venv\Scripts\python.exe -B harness/phase-02-helper/verify_phase_02_workload.py
+.\.venv\Scripts\python.exe -B harness/phase-03-helper/verify_phase_03.py
+git diff --check
+```
