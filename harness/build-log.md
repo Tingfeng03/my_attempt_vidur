@@ -11,6 +11,7 @@ and unresolved context belong in the linked phase context.
 | [00: Baseline verification](build/phase-00-baseline-verification.md) | Complete | `main` (at initialization) | 2026-11-01 | 2026-11-01 | [Context](context/phase-00-baseline-verification-context.md); verification and reconciliation entries below | None recorded. |
 | [01: Multi-request inference and continuous batching](build/phase-01-multi-request-continuous-batching.md) | Complete | `feat/multi-request-and-continuous-batching` | 2026-11-01 | 2026-11-02 | [Context](context/phase-01-multi-request-continuous-batching-context.md); acceptance and reconciliation entries below | None recorded. |
 | [02: Run a 1,000-request workload locally](build/phase-02-baseline-scheduling-and-workloads.md) | Complete | `feat/baseline-scheduling-and-workload-evaluation` | 2026-11-02 | 2026-12-05 | [Context](context/phase-02-baseline-scheduling-and-workloads-context.md) and closeout entry below | None recorded. |
+| [03: Match vLLM scheduling and KV-cache behavior](build/phase-03-vllm-scheduling-and-kv-cache.md) | In progress | `feat/baseline-scheduling-and-workload-evaluation` (at authorization) | 2026-12-05 | — | [Context](context/phase-03-vllm-scheduling-and-kv-cache-context.md), closeout review, and retention correction below | None observed. |
 
 ## Activity
 
@@ -138,3 +139,178 @@ and unresolved context belong in the linked phase context.
 - **Blockers:** None.
 - **Next action:** Obtain user approval to begin Phase 03 and capture the vLLM reference workload.
 - **Evidence references:** [Phase 02 build](build/phase-02-baseline-scheduling-and-workloads.md), [phase context](context/phase-02-baseline-scheduling-and-workloads-context.md), [fixture](../data/workloads/phase-02-development.csv), and [verification runner](phase-02-helper/verify_phase_02_workload.py).
+
+## 2026-12-05 23:39 MYT (UTC+08:00) — Phase 03: Authorization and local preflight
+
+- **Status:** `Not started` → `In progress`.
+- **Branch:** `feat/baseline-scheduling-and-workload-evaluation`, observed with `git status --short --branch`.
+- **Authorized scope:** The user approved starting with the Modal reference after reviewing the capture and startup requirements. [Phase 03 build](build/phase-03-vllm-scheduling-and-kv-cache.md)
+- **Changes:** Recorded the approved build and phase context in a separate documentation step. Installed Modal `1.7.0` in an isolated local environment under `.venv/phase-03-modal/`.
+- **Red:** No Phase 03 behavior or acceptance test exists yet. The first local PyPI access attempt failed to reach the sandbox proxy. The installation succeeded with network approval.
+- **Green:** `.\.venv\phase-03-modal\Scripts\python.exe -B -m modal --version` reported `1.7.0`. A local Python preflight constructed `modal.Image.from_registry()` with the digest in the phase build and applied `.entrypoint([])` successfully.
+- **Refactor:** No refactor was needed for documentation and local preflight.
+- **Verification:** `.\.venv\Scripts\python.exe -B -m unittest discover -s tests` passed all 35 tests. `.\.venv\Scripts\python.exe -B harness/phase-02-helper/verify_phase_02_workload.py` completed 1,000 requests exactly once, generated 20,000 output tokens, checked all 899 batches, and reported zero remaining KV blocks.
+- **Review:** Reviewed ordered victim capture, both cache boundaries, scheduler-call arrival eligibility, and the Modal entrypoint against pinned source and incorporated the details in the approved build.
+- **Operational evidence:** Verified the `linux/amd64` manifest digest on the [official Docker Hub image page](https://hub.docker.com/layers/vllm/vllm-openai/v0.6.4.post1/images/sha256-55a88146a4da0b6e193431b5b1d3492dfd7bebdc16919df4d031273e85a6157c). The local image construction check did not pull or boot the image. No GPU job or deployment was started.
+- **Limitations:** Reference capture, the eviction hook at runtime, and simulator parity have yet to be verified.
+- **Blockers:** Modal account sign-in and approved access to the gated weights through a workspace secret are required for the smoke run.
+- **Next action:** Implement the two-request capture smoke test and run it after the workspace and model access are available.
+- **Evidence references:** [Phase 03 build](build/phase-03-vllm-scheduling-and-kv-cache.md), [phase context](context/phase-03-vllm-scheduling-and-kv-cache-context.md), and [Phase 02 verification runner](phase-02-helper/verify_phase_02_workload.py).
+
+## 2026-12-06 11:14 MYT (UTC+08:00) — Phase 03: Synthetic GPU preflight
+
+- **Status:** `In progress` → `In progress`.
+- **Branch:** `feat/baseline-scheduling-and-workload-evaluation`, observed with `git status --short --branch`.
+- **Authorized scope:** The user asked to advance Phase 03 while gated weight access is pending. The preflight exercised the reference instrumentation with dummy weights. [Phase 03 build](build/phase-03-vllm-scheduling-and-kv-cache.md)
+- **Changes:** Added the interpreter compatibility step to the phase build and recorded the startup dependency in the phase context. The probe ran as an ephemeral Modal app supplied over standard input.
+- **Red:** The first `modal run -` (below), with the inherited entrypoint cleared, built the pinned image but exited 1. Modal could not determine the image's Python version. [Failed run](https://modal.com/apps/brendansong04/main/ap-9QCsPiqR7eIpdkps57ibsy)
+- **Green:** The retry added `ln -sf "$(command -v python3)" /usr/bin/python` to the image build. Modal started the function, which reported Python 3.12.7 at build time, vLLM `0.6.4.post1`, FlashAttention, and an NVIDIA A100 80GB PCIe at runtime. [Passing run](https://modal.com/apps/brendansong04/main/ap-yeu5vHsVTnStA7kvqa56u0)
+- **Refactor:** No refactor was needed. The probe used a temporary model config and runtime wrappers around the scheduler calls.
+- **Verification:** Piped the probe into `.\.venv\phase-03-modal\Scripts\python.exe -X utf8 -B -m modal run -`. The retry exited 0. Both smoke requests emitted their requested output lengths. The final decode held two blocks immediately after scheduling and zero after completion. With 256 forced blocks, request `6` lost its allocation on the third scheduler call and resumed on the ninth with 225 scheduled tokens. All six requests emitted eight tokens each, and both cases recovered all 256 free blocks.
+- **Review:** Confirmed that the capture hooks expose the victim ID and both cache boundaries. Multi-victim ordering and exact CPU replay parity remain to be verified.
+- **Operational evidence:** The app stopped after the ephemeral run completed. The retry reused the image's bundled interpreter. NCCL reported an implicit process-group teardown at exit.
+- **Limitations:** The probe used a one-layer Llama configuration, random weights, raw token IDs, and a block override. No reference cache capacity or timing measurement was taken. The development CSV, loaded tokenizer, and Llama 2 weights were outside this check.
+- **Blockers:** Approved access to `meta-llama/Llama-2-7b-hf` through a Modal Secret is still required for the reference.
+- **Next action:** Carry the validated hooks and image fix into the two-request reference capture.
+- **Evidence references:** [Phase 03 build](build/phase-03-vllm-scheduling-and-kv-cache.md), [phase context](context/phase-03-vllm-scheduling-and-kv-cache-context.md), and the Modal run links above.
+
+## 2026-12-06 12:08 MYT (UTC+08:00) — Phase 03: Pinned Llama 2 smoke
+
+- **Status:** `In progress` → `In progress`.
+- **Branch:** `feat/baseline-scheduling-and-workload-evaluation`.
+- **Authorized scope:** The user confirmed access to the gated model and created the workspace secret for the two-request smoke. [Phase 03 build](build/phase-03-vllm-scheduling-and-kv-cache.md)
+- **Changes:** Ran the standalone smoke script in reference mode and saved its manifest and two decision records. Updated the phase context with the resolved access dependency.
+- **Red:** Not applicable to this run; no code change was needed for the reference smoke.
+- **Green:** Modal loaded the pinned model and tokenizer and exited 0. [Modal run](https://modal.com/apps/brendansong04/main/ap-aIXG8H0Fc3KgDah4MOfAOb)
+- **Refactor:** None.
+- **Verification:** `.\.venv\phase-03-modal\Scripts\python.exe -X utf8 -B -m modal run harness/phase-03-helper/smoke_run.py --reference --output-dir .venv/phase-03-modal/smoke-reference-20261206` succeeded. A Python stdin check through `.\.venv\Scripts\python.exe -B -` verified the manifest checksum, arrivals, batch decisions, completion counts, and cache snapshots. The final decode held two blocks before execution and zero after completion. Both requests produced their requested output lengths, and the cache recovered all 7,414 blocks.
+- **Review:** Verified the trace against the two-request smoke expectations. Full development and pressure captures and simulator parity are pending.
+- **Operational evidence:** vLLM `0.6.4.post1` ran with FP16 and FlashAttention on an A100-SXM4-80GB. The app stopped after the run. NCCL warned about implicit process-group teardown at exit.
+- **Limitations:** Capacity is an observation for this launch. This run did not exercise reference preemption or score timing accuracy.
+- **Blockers:** None for reference access.
+- **Next action:** Prepare the shared CSV capture for the development and constrained-capacity reference runs.
+- **Evidence references:** The saved `manifest.json` and `decisions.jsonl` are in `.venv/phase-03-modal/smoke-reference-20261206/`. See the linked Modal run, [phase build](build/phase-03-vllm-scheduling-and-kv-cache.md), and [phase context](context/phase-03-vllm-scheduling-and-kv-cache-context.md).
+
+## 2026-12-06 12:16 MYT (UTC+08:00) — Phase 03: Development and pressure reference captures
+
+- **Status:** `In progress` → `In progress`.
+- **Branch:** `feat/baseline-scheduling-and-workload-evaluation`.
+- **Authorized scope:** The user approved proceeding with the 1,000-request development capture and the constrained-cache reference capture. [Phase 03 build](build/phase-03-vllm-scheduling-and-kv-cache.md)
+- **Changes:** Extended `harness/phase-03-helper/smoke_run.py` to pace CSV arrivals, preserve file order for ties, and record the source CSV hash. Added the six-request [pressure workload](../data/workloads/phase-03-kv-pressure.csv).
+- **Red:** The first offline development check required growth and release on the same scheduler call. The trace contains both on separate calls. Corrected the check to match the development criterion. The earlier two-request smoke covers same-step growth and release.
+- **Green:** Both jobs exited 0. The development workload completed 1,000 requests and 20,000 output tokens in 1,222 decisions. It peaked at 1,007 of 7,414 blocks and recovered all 7,414. The pressure workload completed six requests and 48 output tokens in 14 decisions and recovered all 256 blocks.
+- **Refactor:** Reused the two-request capture hooks for both paced CSV runs. Compressed the JSONL for transport and retained plain JSONL locally.
+- **Verification:** Ran the commands below from the repository root. `.\.venv\Scripts\python.exe -B -m unittest discover -s tests` passed all 35 tests. An offline check through `.\.venv\Scripts\python.exe -B -` verified both CSV hashes, arrival order and offsets, output counts, both resource snapshots on every step, and final drain.
+- **Review:** The development trace contains waiting prefills competing with live decodes, binding token limits, cache growth, and releases. In the pressure trace, request `6` was preempted on call 3 and resumed on call 9 with 225 scheduled tokens. All six requests completed with eight output tokens each.
+- **Operational evidence:** Both runs used the pinned model and tokenizer revision, vLLM `0.6.4.post1`, FlashAttention, and an A100-SXM4-80GB. The ephemeral apps stopped after completion.
+- **Limitations:** The traces record engine-step timing. Simulator parity, predictor timing accuracy, and the independent predictor-driven development run remain open.
+- **Blockers:** None observed.
+- **Next action:** Implement and verify the local scheduler policy and arrival-driven replay against the captured decisions.
+- **Evidence references:** [Development Modal run](https://modal.com/apps/brendansong04/main/ap-wdWC8L72pcWaJMLM9NZMnU) and [pressure Modal run](https://modal.com/apps/brendansong04/main/ap-Ku4tXpHgfD2Rr64Obspi21). Each output directory below contains its manifest and decision trace.
+
+```powershell
+.\.venv\phase-03-modal\Scripts\python.exe -X utf8 -B -m modal run harness/phase-03-helper/smoke_run.py --reference --workload-csv data/workloads/phase-02-development.csv --output-dir .venv/phase-03-modal/reference-development-20261206
+.\.venv\phase-03-modal\Scripts\python.exe -X utf8 -B -m modal run harness/phase-03-helper/smoke_run.py --reference --workload-csv data/workloads/phase-03-kv-pressure.csv --block-override 256 --output-dir .venv/phase-03-modal/reference-pressure-20261206
+```
+
+## 2026-12-06 12:29 MYT (UTC+08:00) — Phase 03: Local baseline comparison
+
+- **Status:** `In progress` → `In progress`.
+- **Branch:** `feat/baseline-scheduling-and-workload-evaluation`.
+- **Authorized scope:** Run the established local simulator against the development workload and check its decisions against the captured references.
+- **Changes:** Recorded the CPU run and the first decision divergence for each captured workload.
+- **Red:** The development trace diverged at call 1 with the same 20 eligible arrivals. vLLM selected IDs 1–10 (3,712 tokens) and stopped at request `11`, which needed 512 tokens with 384 remaining. The baseline skipped ahead to IDs `13` and `14`, using all 4,096 tokens. The pressure trace matched through two calls. On call 3 vLLM preempted `6` and selected IDs 1–5, while the baseline retained `6` and selected IDs `1` and `2`.
+- **Green:** The independent predictor-driven baseline run completed all 1,000 development requests exactly once, produced the expected 20,000 output tokens, and recovered all 7,414 free blocks. It recorded 899 batches, peak occupancy of 1,211 blocks, 40.172 simulated seconds, and 50.42 seconds of local wall time.
+- **Refactor:** None. This comparison used the existing scheduler and simulator entry points.
+- **Verification:** Used `.\.venv\Scripts\python.exe -B -` for two stdin probes. The predictor-driven probe used the development CSV's declared offsets, the bundled predictor, and the capacity from the development manifest. It checked per-request output lengths, both batch limits, and queue and cache drain. The replay probe injected each captured arrival delta using a fixed-duration predictor, compared ordered scheduled IDs and token counts, blocks and completions, and stopped at the first mismatch per trace.
+- **Review:** The observed differences isolate queue admission and decode preemption from predictor timing. The existing baseline remains a regression case.
+- **Operational evidence:** Both probes ran locally using the saved captures.
+- **Limitations:** The first-divergence probe does not establish later decision parity. Acceptance of the opt-in scheduler and its predictor-driven run remains open.
+- **Blockers:** None observed.
+- **Next action:** Use the first development mismatch as the focused acceptance example for the opt-in scheduler's waiting-queue admission.
+- **Evidence references:** [Baseline scheduler](../simulator/replica_scheduler.py), [phase build](build/phase-03-vllm-scheduling-and-kv-cache.md), and the two reference capture directories in the preceding entry.
+
+## 2026-12-06 12:40 MYT (UTC+08:00) — Phase 03: Opt-in prefill and decode policy
+
+- **Status:** `In progress` → `In progress`.
+- **Branch:** `feat/baseline-scheduling-and-workload-evaluation`.
+- **Authorized scope:** Add the opt-in scheduler for waiting-queue admission and ordinary decode handling.
+- **Changes:** Added `VLLMReplicaScheduler` through the existing `select_batch()` interface. It admits full prefills in queue order, stops at the first blocked prefill, and accounts for the live-sequence limit and cache watermark. A step admitting prefills defers decodes. Added focused scheduler and event-loop tests. The CLI and Phase 02 runner continue to select the original policy.
+- **Red:** The previous local baseline comparison records the development mismatch on call 1 and the pressure mismatch on call 3.
+- **Green:** With the opt-in policy, the first development decision selected IDs 1–10 and scheduled 3,712 tokens. The replay matched all 1,222 development decisions. The pressure replay matched its first two calls and still diverged at the eviction on call 3.
+- **Refactor:** Kept the existing simulator constructor and batch interface for this increment.
+- **Verification:** `.\.venv\Scripts\python.exe -B -m unittest discover -s tests` passed all 40 tests and `git diff --check` passed. Two probes through `.\.venv\Scripts\python.exe -B -` checked the captured arrival deltas, ordered selections, block counts, and completions, and independently ran the development CSV on the bundled predictor. The independent run completed all 1,000 requests exactly once with 20,000 output tokens and recovered all 7,414 free blocks. It recorded 975 batches, peak occupancy of 1,235 blocks, 40.159 simulated seconds, and 39.94 seconds of local wall time.
+- **Review:** The replay confirms the intended queue admission behavior and full development parity for the captured workload. Pressure still requires victim selection and recomputation across the scheduler and simulator.
+- **Operational evidence:** All checks ran locally using the existing CPU environment and saved reference captures.
+- **Limitations:** The current replay check is a local probe. A standalone Phase 03 verification command and complete pressure parity are still pending.
+- **Blockers:** None observed.
+- **Next action:** Implement request eviction, requeueing, and recomputation with preserved output accounting.
+- **Evidence references:** [Scheduler](../simulator/replica_scheduler.py), [focused tests](../tests/test_simulator.py), and [Phase 03 build](build/phase-03-vllm-scheduling-and-kv-cache.md).
+
+## 2026-12-06 15:57 MYT (UTC+08:00) — Phase 03: Preemption and recomputation
+
+- **Status:** `In progress` → `In progress`.
+- **Branch:** `feat/baseline-scheduling-and-workload-evaluation`.
+- **Authorized scope:** Implement eviction and requeueing after the user's attempt and review. Wire recomputation into request completion so evicted requests can finish with the correct output count.
+- **Changes:** Added a scheduling decision carrying the optional batch and ordered victims. The opt-in scheduler frees victims from the remaining decode tail or evicts the current request when necessary. The simulator requeues victims, retries eviction-only decisions, and preserves output counts and first-token time through recomputation.
+- **Red:** Before the fix, `.\.venv\Scripts\python.exe -B -m unittest discover -s tests` reported four errors from reading an unset `victim` variable. A probe of pressure call 3 showed the scheduler reallocated blocks to evicted request `6` and returned `Batch(requests=None, ...)`.
+- **Green:** After the fix, the development replay matched all 1,222 calls and the pressure replay matched all 14. Call 3 evicted and requeued request `6` with two emitted tokens and 11 free blocks. Call 9 scheduled 225 tokens and advanced the emitted count to three. All six requests finished and all 256 blocks were freed.
+- **Refactor:** Kept the batch-only scheduler interface for existing callers and used the decision interface in the simulator where evictions can be applied and observed.
+- **Verification:** `.\.venv\Scripts\python.exe -B -m unittest discover -s tests` passed all 42 tests. `.\.venv\Scripts\python.exe -B harness/phase-02-helper/verify_phase_02_workload.py` completed all 1,000 requests and 20,000 output tokens with zero remaining blocks. Two Python stdin probes through `.\.venv\Scripts\python.exe -B -` verified both arrival-driven traces and an independent predictor-driven development run. The latter completed 1,000 requests and 20,000 outputs in 975 batches, recovered all 7,414 blocks, and took 45.27 seconds locally. `git diff --check` passed.
+- **Review:** Focused tests cover multi-victim ordering, self-preemption with an empty batch, eventual completion, and preservation of the first-token timestamp.
+- **Operational evidence:** All verification ran locally with the saved reference traces and CPU predictor.
+- **Limitations:** The two trace comparisons used a local probe. The standalone verification command is still pending.
+- **Blockers:** None observed.
+- **Next action:** Package the arrival-driven replay and independent CPU run as a standalone Phase 03 verification command.
+- **Evidence references:** [Decision](../simulator/models.py), [scheduler](../simulator/replica_scheduler.py), [simulator](../simulator/simulator.py), [tests](../tests/test_simulator.py), and the reference capture entries above.
+
+## 2026-12-06 16:51 MYT (UTC+08:00) — Phase 03: Standalone verification command
+
+- **Status:** `In progress` → `In progress`.
+- **Branch:** `feat/baseline-scheduling-and-workload-evaluation`.
+- **Authorized scope:** Implement the standalone Phase 03 verifier for both captured traces and the independent predictor run.
+- **Changes:** Added `harness/phase-03-helper/verify_phase_03.py`. It reads each manifest and CSV, replays recorded arrivals, reports the first differing decision field, and runs the development workload independently on the CPU predictor. Documented the invocation and capture directory overrides in the build.
+- **Red:** A deliberately altered pressure trace replaced victim `6` with victim `5` at call 3. The verifier exited 1 and identified `preempted_ids` on call 3. The first attempt to create an on-disk scratch copy hit Windows access restrictions. The successful check used an in-memory copy.
+- **Green:** `.\.venv\Scripts\python.exe -B harness/phase-03-helper/verify_phase_03.py` exited 0. It matched all 14 pressure calls and all 1,222 development calls, recovering 256 and 7,414 blocks respectively. The independent run finished 1,000 requests and 20,000 output tokens in 975 batches and recovered all 7,414 blocks. Local wall time was 40.76 seconds.
+- **Refactor:** Reused the Phase 02 CSV loader, cache instrumentation, and existing simulator entry points.
+- **Verification:** `.\.venv\Scripts\python.exe -B -m unittest discover -s tests` passed all 42 tests. The negative test ran via `.\.venv\Scripts\python.exe -B -`; `git diff --check` passed after removing trailing whitespace. The Phase 02 workload command passed for the preceding scheduler implementation and was not rerun for this verification helper.
+- **Review:** The named command reproduces the decision parity and independent completion checks. Phase closeout review is pending.
+- **Operational evidence:** Verification ran offline against the existing capture files. The failed scratch attempt's directory was cleaned up.
+- **Limitations:** Results cover the Phase 03 reference workloads. Timing accuracy remains a Phase 04 criterion.
+- **Blockers:** None observed.
+- **Next action:** Review the Phase 03 acceptance evidence for closeout.
+- **Evidence references:** [Standalone verifier](phase-03-helper/verify_phase_03.py), [Phase 03 build](build/phase-03-vllm-scheduling-and-kv-cache.md), and the reference capture entries above.
+
+## 2026-12-06 16:56 MYT (UTC+08:00) — Phase 03: Closeout review
+
+- **Status:** `In progress` → `In progress`.
+- **Branch:** `feat/baseline-scheduling-and-workload-evaluation`, observed with `git status --short --branch`.
+- **Authorized scope:** Review the implementation and acceptance evidence and rerun the planned local verification. [Phase 03 build](build/phase-03-vllm-scheduling-and-kv-cache.md)
+- **Changes:** Recorded closeout evidence and the capture retention finding.
+- **Red:** Not applicable to the review. The standalone verification entry preserves the first-mismatch test evidence.
+- **Green:** The standalone verifier matched 1,222 development calls and 14 pressure calls. Its independent run completed 1,000 requests and 20,000 output tokens in 975 batches, recovered all 7,414 blocks, and took 48.01 seconds locally.
+- **Refactor:** None.
+- **Verification:** `.\.venv\Scripts\python.exe -B -m unittest discover -s tests` passed all 42 tests. `.\.venv\Scripts\python.exe -B harness/phase-02-helper/verify_phase_02_workload.py` passed with 1,000 requests, 20,000 outputs, and zero remaining blocks. `.\.venv\Scripts\python.exe -B harness/phase-03-helper/verify_phase_03.py` and `git diff --check` passed. A Python stdin check through `.\.venv\Scripts\python.exe -B -` confirmed the saved configurations and inspected prefill admission, KV growth and release, and the 225-token recompute.
+- **Review:** The scheduling, cache, completion, and regression checks satisfy their acceptance criteria for the captured workloads. Closeout sign-off is pending durable retention of both capture bundles. The verifier defaults currently point inside the ignored `.venv/` tree, which can be removed when recreating the environment.
+- **Operational evidence:** `git check-ignore -v` confirmed that both capture bundles are excluded by `.gitignore`. Both are readable in the current workspace.
+- **Limitations:** The review used the saved Modal captures. Predictor timing accuracy remains a Phase 04 criterion.
+- **Blockers:** Preserve both reference manifests and JSONL traces outside the virtual environment and record their location.
+- **Next action:** Archive the development and pressure capture bundles in a durable project location and verify they replay using the documented capture path options.
+- **Evidence references:** [Capture requirement](build/phase-03-vllm-scheduling-and-kv-cache.md#implementation-sequence), [verifier](phase-03-helper/verify_phase_03.py), and the saved capture locations and Modal runs in the reference capture entry above.
+
+## 2026-12-06 17:01 MYT (UTC+08:00) — Phase 03: Closeout review retention correction
+
+- **Status:** `In progress` → `In progress`.
+- **Branch:** `feat/baseline-scheduling-and-workload-evaluation`.
+- **Authorized scope:** Review the storage requirement after the user asked whether Phase 04 can reuse the existing capture paths.
+- **Changes:** Removed the archive blocker from the summary. This supersedes the retention finding and next action in the 16:56 closeout review. The approved build requires keeping both traces and manifests and leaves their location open.
+- **Red:** Not applicable to this review correction.
+- **Green:** PowerShell `Get-Item` confirmed that both manifests and both decision traces exist and are readable in their recorded directories.
+- **Refactor:** None.
+- **Verification:** Read the approved build and checked the four paths with `Get-Item`. The closeout review above records the successful end-to-end run against those same paths.
+- **Review:** The existing files satisfy the Phase 03 retention requirement for this workspace. Phase 04 can read their documented paths directly.
+- **Operational evidence:** The captures are under the ignored `.venv/` tree, so a new checkout or a virtual environment rebuild may require preserving or recreating them.
+- **Limitations:** The working files depend on retaining the current capture directories. An archive is optional for portability.
+- **Blockers:** None observed.
+- **Next action:** Use the recorded acceptance evidence for Phase 03 closeout.
+- **Evidence references:** [Phase 03 build](build/phase-03-vllm-scheduling-and-kv-cache.md), the 16:56 closeout review, and the reference capture paths recorded above.
