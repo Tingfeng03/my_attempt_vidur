@@ -5,7 +5,7 @@ import math
 from .event_queue import EventQueue
 from .kv_cache import KVCacheAllocator
 from .metrics import WorkloadMetrics, calculate_metrics
-from .models import Batch, BatchRecord, Event, EventType, Request, RequestPhase
+from .models import Batch, BatchRecord, Event, EventType, Request, RequestPhase, SchedulingDecision
 from .predictor import RandomForestPredictor
 from .replica_scheduler import ReplicaScheduler
 from .request_generator import RequestGenerator
@@ -77,9 +77,10 @@ class Simulator:
                 elif event.kind == EventType.BATCH_END:
                     self.on_batch_end(event.batch)
 
-            # if replica is idle, select and start the next batch
-            if (self.active_batch == None):
-                self.schedule_next_batch()
+            if self.active_batch is None:
+                decision = self.schedule_next_batch()
+                while decision.batch is None and decision.preempted:
+                    decision = self.schedule_next_batch()
 
         if self.waiting or self.active_batch is not None:
             waiting_ids = [request.request_id for request in self.waiting]
@@ -105,11 +106,13 @@ class Simulator:
         for request, tokens in zip(batch.requests, batch.num_tokens):
             if request.phase == RequestPhase.PREFILL:
                 request.prefill_processed += tokens
-                if request.prefill_processed == request.prompt_tokens:
-                    # The final prefill pass produces the first output token.
-                    request.decode_generated = 1
+                if request.prefill_processed == request.prompt_tokens + request.decode_generated:
+                    # The predictor tracks original prompt length and output history separately.
+                    request.prefill_processed = request.prompt_tokens
+                    if request.decode_generated == 0:
+                        request.first_token_at = self.now
+                    request.decode_generated += 1
                     request.phase = RequestPhase.DECODE
-                    request.first_token_at = self.now
 
             elif request.phase == RequestPhase.DECODE:
                 request.decode_generated += tokens
@@ -124,13 +127,21 @@ class Simulator:
 
         self.active_batch = None
 
-    def schedule_next_batch(self) -> None:
+    def schedule_next_batch(self) -> SchedulingDecision:
         if self.active_batch is not None:
-            return
+            return SchedulingDecision()
 
-        batch = self.scheduler.select_batch(self.waiting, self.kv_cache)
+        decision = self.scheduler.decide(self.waiting, self.kv_cache)
+        # vLLM prepends each victim in eviction order, reversing their waiting order.
+        for request in decision.preempted:
+            self.waiting.remove(request)
+            request.phase = RequestPhase.WAITING
+            request.prefill_processed = 0
+            self.waiting.insert(0, request)
+
+        batch = decision.batch
         if batch is None:
-            return
+            return decision
 
         for request in batch.requests:
             self.waiting.remove(request)
@@ -149,3 +160,4 @@ class Simulator:
             request_ids=tuple(request.request_id for request in batch.requests),
             scheduled_tokens=tuple(batch.num_tokens),
         ))
+        return decision
