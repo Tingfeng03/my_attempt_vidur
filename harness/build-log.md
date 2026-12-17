@@ -13,6 +13,7 @@ and unresolved context belong in the linked phase context.
 | [02: Run a 1,000-request workload locally](build/phase-02-baseline-scheduling-and-workloads.md) | Complete | `feat/baseline-scheduling-and-workload-evaluation` | 2026-11-02 | 2026-12-05 | [Context](context/phase-02-baseline-scheduling-and-workloads-context.md) and closeout entry below | None recorded. |
 | [03: Match vLLM scheduling and KV-cache behavior](build/phase-03-vllm-scheduling-and-kv-cache.md) | Complete | `feat/baseline-scheduling-and-workload-evaluation` | 2026-12-05 | 2026-12-06 | [Context](context/phase-03-vllm-scheduling-and-kv-cache-context.md) and closeout evidence below | None observed. |
 | [04: Held-out scheduling and timing validation](build/phase-04-held-out-timing-validation.md) | Complete | `feat/baseline-scheduling-and-workload-evaluation` | 2026-12-06 | 2026-12-07 | [Context](context/phase-04-held-out-timing-validation-context.md) and [accepted seed-406 report](../artifacts/phase-04/report-406.json) | None observed. |
+| [05: Capture a pinned V1 FCFS reference](build/phase-05-v1-fcfs-reference.md) | Complete | `feat/v1-baseline` | 2026-12-07 | 2026-12-17 | [Manifest](../.venv/phase-05-modal/fcfs-smoke/manifest.json), [decision trace](../.venv/phase-05-modal/fcfs-smoke/decisions.jsonl), and closeout entry below | None observed. |
 
 ## Activity
 
@@ -358,3 +359,20 @@ and unresolved context belong in the linked phase context.
 .\.venv\Scripts\python.exe -B harness/phase-03-helper/verify_phase_03.py
 git diff --check
 ```
+
+## 2026-12-17 17:26 MYT (UTC+08:00) — Phase 05: Closeout accepted
+
+- **Status:** `In progress` → `Complete`. This is the first Phase 05 entry in the log. It records the previously implemented capture and the approved closeout.
+- **Branch:** `feat/v1-baseline`, observed with `git status --short --branch`.
+- **Authorized scope:** Capture a mixed FCFS step from the pinned vLLM V1 engine on a single Modal A100-SXM4-80GB. The user reviewed the evidence and explicitly authorized recording the closeout. [Phase build](build/phase-05-v1-fcfs-reference.md)
+- **Changes:** Added the Modal capture runner. It records the installed wheel, effective engine configuration, and per-call schedule, emissions, completions, and KV state. [Capture runner](phase-05-helper/capture_v1.py)
+- **Red:** Not applicable as a planned red check. During implementation, one GPU run returned a Torch value that the local client could not deserialize. After switching to JSON, the capture command saved both files and then exited 1 because the local verifier expected `FLASH_ATTN` and the captured V1 backend reported `FLASH_ATTN_VLLM_V1`.
+- **Green:** After correcting the expected backend name, the offline verifier passed on the saved capture. All four calls matched the expected selections and emissions. B retained 63 computed prompt tokens on call 2 and first emitted on call 3. A and B completed once with four and two outputs, respectively, and the engine recovered all 7,521 usable KV blocks.
+- **Refactor:** Switched the Modal return payload to JSON so the local capture client can read it without Torch. The saved capture produced with JSON passed offline verification.
+- **Verification:** The original capture used `.\.venv\Scripts\python.exe -X utf8 -B -m modal run harness/phase-05-helper/capture_v1.py --output-dir .venv/phase-05-modal/fcfs-smoke` from the repository root. The closeout review loaded the saved manifest and JSONL, matched the commit, wheel version, GPU, image, model revision, and engine options against the runner, confirmed the wheel checksum was recorded, and ran `verify_configuration` and `verify_trace` on the saved files. `.\.venv\Scripts\python.exe -B -m unittest discover -s tests` passed all 46 tests and `git diff --check` passed.
+- **Review:** Technical acceptance was verified from the saved artifacts, and the user completed the learning review and approved this entry.
+- **Operational evidence:** The manifest records image and wheel provenance and shows 7,522 configured blocks with 7,521 initially free. `git check-ignore .venv/phase-05-modal/fcfs-smoke/manifest.json` confirmed workspace-local capture storage.
+- **Limitations:** The corrected verifier was exercised offline. A fresh Modal invocation with that correction was skipped because the saved trace and manifest were available and passed the closeout checks. A fresh checkout needs the capture restored or recreated. Evidence here covers the four-call FCFS case. Simulator parity, KV pressure, and timing remain later work.
+- **Blockers:** None observed for Phase 05.
+- **Next action:** Await explicit Phase 06 approval. Its first planned check replays the saved four calls on CPU. [Roadmap](../PLANS.md#v1-fcfs-baseline)
+- **Evidence references:** [Phase context](context/phase-05-v1-fcfs-reference-context.md), [manifest](../.venv/phase-05-modal/fcfs-smoke/manifest.json), and [decision trace](../.venv/phase-05-modal/fcfs-smoke/decisions.jsonl).
