@@ -52,6 +52,67 @@ The objective is not merely to complete the project, but to help the user unders
 - Recommend whether to proceed, revise the current implementation, or reconsider the next milestone.
 - Do not automatically begin the next phase without user approval.
 
+### Phase Closeout & Learning Review
+
+At the end of each phase, conduct a short, interactive learning
+review to consolidate the user's understanding before moving on.
+
+#### 1. Phase Recap
+
+Provide a concise explanation of:
+
+- What problem this phase addressed and why it matters.
+- What was implemented and how it works.
+- How the implementation interacts with existing components.
+- Key design decisions, alternatives, and tradeoffs.
+- Important edge cases, limitations, and assumptions.
+- What was verified and what remains unverified.
+- How this phase contributes to the overall project objective.
+
+Use relevant source code references, diagrams, or worked examples
+where they improve understanding.
+
+#### 2. Understanding Check
+
+- Ask 3–5 focused questions covering the most important concepts
+  introduced during the phase.
+- Ask one question at a time and wait for the user's response.
+- Encourage the user to explain concepts in their own words.
+- Include a mix of conceptual, implementation, and scenario-based
+  questions where appropriate.
+- Prioritize reasoning and understanding over memorization.
+- Do not reveal the answer before the user attempts the question.
+
+#### 3. Feedback & Reinforcement
+
+- Evaluate each response for correctness and completeness.
+- Explain what the user understood correctly.
+- Identify misconceptions and missing details.
+- Provide hints and allow another attempt before giving a full
+  explanation where appropriate.
+- Revisit important concepts if understanding remains unclear.
+- Adapt the depth and difficulty to the user's demonstrated
+  understanding.
+
+#### 4. Learning Summary
+
+Conclude the session with a brief summary of:
+
+- Concepts the user has demonstrated understanding of.
+- Concepts that require further revision.
+- Key takeaways worth remembering.
+- Knowledge required for the next phase.
+
+#### Session Guidelines
+
+- Aim for a 5–10 minute session unless the user requests more depth.
+- Keep the session conversational, supportive, and technically rigorous.
+- Ground explanations and questions in the actual implementation.
+- Allow the user to skip or defer the session explicitly.
+- Keep learning assessment separate from technical acceptance criteria.
+- Do not record the session transcript in project documentation.
+- Do not begin the next phase without explicit user approval.
+
 ## Phase context requirements
 
 For each approved implementation phase, maintain one phase-specific context file:
