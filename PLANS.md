@@ -35,3 +35,32 @@ The revised Phase 02 establishes a local run at the target scale. Phases 03 and 
 - **Cycle acceptance.** Both systems complete every request with matching per-request output counts. The simulator respects its resource limits, releases all request-owned cache, and meets the agreed performance tolerances. Publish the workload, commands, configuration, measured errors, run-to-run variation, and local wall time. For a miss, use the Phase 03 decision traces and measured batch times to identify the first divergence.
 
 Prefix reuse, chunked prefill, alternative policy comparisons, multi-replica serving, and multi-GPU execution are deferred. Preemption and recomputation under ordinary cache pressure are part of this cycle because they affect which request runs and how much GPU work it consumes.
+
+## Next cycle — vLLM V1 FCFS and policy comparisons
+
+Use vLLM commit `42172ad18fbc22c89d0063184e4570cc84186e16` with the same model revision on one Modal A100-SXM4-80GB. Start with text generation and chunked prefill, with prefix caching and speculation disabled. The accepted seed-406 workload, frozen predictor, and captured results form the legacy regression. [Phase 04 acceptance](harness/build/phase-04-held-out-timing-validation.md)
+
+### V1 FCFS baseline
+
+Run the checks in the order below. For each implementation increment, predict the expected result, run the focused check, implement the behavior it exercises, and rerun the same check. Run the existing unit suite after each increment passes. Use recorded scheduler-call arrivals and a fixed-duration predictor for decision replay so each check exercises scheduling and KV behavior independently of timing.
+
+| Phase and check | Input and implementation | Pass condition |
+|---|---|---|
+| [05 — Capture the reference](harness/build/phase-05-v1-fcfs-reference.md) | Reuse `manifest.json` and `decisions.jsonl` in `.venv/phase-05-modal/fcfs-smoke/`. Run the Phase 05 Modal command with a fresh output path if the capture needs to be recreated. | The pinned engine fits A's decode and 63 tokens of B's prompt in the same call. B finishes its prompt on a later call. Both requests finish and KV drains. |
+| 06 — `smoke` | Replay the four saved calls. Implement persistent prompt progress, the shared prefill and decode token budget, first-token emission, and ordinary KV accounting. | Match ordered selections, scheduled and computed tokens, emissions, completions, and per-request and free-block counts at the recorded boundaries. B emits its first token on call 3. The simulator recovers its starting free blocks. |
+| 06 — `queue` | Use an ample-cache fixture with one sequence slot. Admit A first, then enqueue B and C in that order during an A step. Implement running and waiting order and count A's slot until it finishes. | A keeps its slot until completion. B and C wait and are then admitted in enqueue order. The fixture passes independently of the smoke replay. |
+| 07 — `pressure` | Capture a small FCFS run on Modal with a constrained KV capacity that actually forces a running request to be evicted and resumed. Implement the pinned engine's victim selection, release, requeue, and recomputation. | Match the victim, block counts, resume order, recomputed tokens, and completions call by call. Recomputed work adds no extra output tokens. |
+| 07 — `development` | After the focused pressure check passes, replay the 1,000-request Phase 02 development workload against a V1 Modal capture using its observed capacities and arrival groups. | Match each recorded decision and cache boundary. All 1,000 requests finish at their declared output lengths, the queue drains, and the initial free-block count is restored. |
+| 08 — Batch timing | Measure warmed development batches with the lightweight collector. Try the frozen predictor first on measured pure-prefill, pure-decode, and mixed steps. Use the existing whole-batch Vidur estimate as the initial mixed-step fallback. | Median collector slowdown is at most 2%. Record signed and absolute duration errors by batch type. If the initial predictor misses development timing gates, fit a V1 correction using development data and verify any improvement on reserved development runs before freezing it. |
+| 09 — Held-out timing | Freeze the configuration, predictor, scoring rules, and a fresh 1,000-request workload. Run three warmed V1 reference repetitions. Replay actual enqueue offsets and let predicted durations determine the simulator's dispatches. | Exact matched-arrival diagnostic parity, correct output counts, and full KV drain. Each independent run meets the Phase 04 gates for TTFT, inter-token gaps, end-to-end latency, and output throughput. The legacy seed-406 rescore reproduces the accepted metrics. |
+
+The planned CPU command is `python -B harness/phase-06-helper/verify_v1.py --check smoke`. Phase 06 adds `smoke` and `queue` as individually runnable checks. Phase 07 adds `pressure` and `development` to the same command. Each check exits nonzero on a mismatch and reports the first differing call and field. Keep the Phase 08 batch scorer and Phase 09 held-out scorer independently runnable. Record the exact commands and capture paths in the respective build files as those checks are implemented. [Phase 04 timing gates](harness/build/phase-04-held-out-timing-validation.md)
+
+### Policy comparisons
+
+| Phase | Deliverable | Acceptance gate |
+|---|---|---|
+| 10 — Evaluate static priority | Pinned priority admission comparison with FCFS | Admit urgent waiters first and verify equal-priority admission order. Qualify pressure independently and record any inconsistent batch as evidence outside the performance sample. |
+| 11 — Evaluate shortest-prompt-first | Waiting admission experiment with the verified V1 simulator | Verify shortest-prompt admission and FCFS ties. Report simulated performance and latency by prompt length. |
+
+After FCFS sign-off, compare the policies on identical arrivals, prompts, output lengths, class labels, and resource limits. Use waiting contention with ample KV for the common experiment. Report paired changes in median and p95 TTFT, inter-token gaps, end-to-end latency, and output throughput. Include service-class and prompt-length results and account for reference variability.
