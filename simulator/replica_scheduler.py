@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from math import ceil
 
 from .kv_cache import KVCacheAllocator
-from .models import Batch, Request, RequestPhase, SchedulingDecision
+from .models import Batch, Request, RequestPhase, SchedulingDecision, V1Batch, V1Request, V1RequestPhase
 
 
 class ReplicaScheduler:
@@ -122,3 +122,81 @@ class VLLMReplicaScheduler(ReplicaScheduler):
         if not decodes:
             return None
         return Batch(requests=decodes, num_tokens=[1] * len(decodes))
+
+
+class V1Scheduler:
+    def __init__(self, max_num_seqs: int, max_num_batched_tokens: int, kv_cache: KVCacheAllocator):
+        self.max_num_seqs = max_num_seqs
+        self.max_num_batched_tokens = max_num_batched_tokens
+        self.waiting = deque()
+        self.running = []
+        self.kv_cache = kv_cache
+
+    def add_request(self, request: V1Request):
+        self.waiting.append(request)
+
+    def has_unfinished_requests(self) -> bool:
+        return len(self.waiting) > 0 or len(self.running) > 0
+
+    def schedule(self) -> V1Batch | None:
+        """Schedule running requests, then admit waiters with the remaining budget."""
+        remaining_budget = self.max_num_batched_tokens
+        selected_requests = []
+        scheduled_tokens = []
+        computed_before = []
+        output_before = []
+
+        def assign(request: V1Request, num_tokens: int) -> None:
+            nonlocal remaining_budget
+            self.kv_cache.reserve(request, num_tokens)
+            selected_requests.append(request)
+            scheduled_tokens.append(num_tokens)
+            computed_before.append(request.num_computed_tokens)
+            output_before.append(request.num_output_tokens)
+            request.num_computed_tokens += num_tokens
+            remaining_budget -= num_tokens
+
+        for request in self.running:
+            if remaining_budget == 0:
+                break
+
+            num_tokens = min(request.num_new_tokens, remaining_budget)
+            if num_tokens > 0 and self.kv_cache.can_reserve(request, num_tokens):
+                assign(request, num_tokens)
+
+        while self.waiting and remaining_budget > 0 and len(self.running) < self.max_num_seqs:
+            request = self.waiting[0]
+            num_tokens = min(request.num_new_tokens, remaining_budget)
+            if num_tokens <= 0 or not self.kv_cache.can_reserve(request, num_tokens):
+                break
+
+            assign(request, num_tokens)
+            self.waiting.popleft()
+            self.running.append(request)
+            request.status = V1RequestPhase.RUNNING
+
+        if not selected_requests:
+            return None
+        return V1Batch(
+            requests=selected_requests,
+            num_tokens=scheduled_tokens,
+            computed_before=tuple(computed_before),
+            output_before=tuple(output_before),
+        )
+
+    def on_batch_end(self, batch: V1Batch) -> list[V1Request]:
+        completed_requests = []
+
+        for request, output_before in zip(batch.requests, batch.output_before, strict=True):
+            # decode tokens
+            if request.num_computed_tokens == request.prompt_tokens +  output_before: 
+                request.num_output_tokens += 1
+
+            # check if the request has completed
+            if request.num_output_tokens == request.output_tokens:
+                request.status = V1RequestPhase.FINISHED
+                self.running.remove(request)
+                self.kv_cache.release(request)
+                completed_requests.append(request)
+
+        return completed_requests
