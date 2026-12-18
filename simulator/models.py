@@ -10,6 +10,10 @@ class RequestPhase(Enum):
     DECODE = auto()
     COMPLETE = auto()
 
+class V1RequestPhase(Enum):
+    WAITING = auto()
+    RUNNING = auto()
+    FINISHED = auto()
 
 @dataclass
 class Request:
@@ -24,11 +28,35 @@ class Request:
     input_order: int = -1
     first_token_at: float | None = None
 
+@dataclass
+class V1Request:
+    request_id: int
+    arrived_at: float
+    prompt_tokens: int
+    output_tokens: int
+    num_computed_tokens: int = 0
+    num_output_tokens: int = 0
+    status: V1RequestPhase = V1RequestPhase.WAITING
+    first_token_at: float | None = None
+    completed_at: float | None = None
+
+    @property
+    def num_new_tokens(self) -> int:
+        return self.prompt_tokens + self.num_output_tokens - self.num_computed_tokens
 
 @dataclass
 class Batch:
     requests: list[Request]
     num_tokens: list[int]  # One token count per request, in matching order.
+
+
+@dataclass
+class V1Batch:
+    requests: list[V1Request]
+    num_tokens: list[int]
+    # Counts at dispatch, in request order, before the scheduler advances progress.
+    computed_before: tuple[int, ...]
+    output_before: tuple[int, ...]
 
 
 @dataclass(frozen=True)
