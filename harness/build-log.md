@@ -14,6 +14,7 @@ and unresolved context belong in the linked phase context.
 | [03: Match vLLM scheduling and KV-cache behavior](build/phase-03-vllm-scheduling-and-kv-cache.md) | Complete | `feat/baseline-scheduling-and-workload-evaluation` | 2026-12-05 | 2026-12-06 | [Context](context/phase-03-vllm-scheduling-and-kv-cache-context.md) and closeout evidence below | None observed. |
 | [04: Held-out scheduling and timing validation](build/phase-04-held-out-timing-validation.md) | Complete | `feat/baseline-scheduling-and-workload-evaluation` | 2026-12-06 | 2026-12-07 | [Context](context/phase-04-held-out-timing-validation-context.md) and [accepted seed-406 report](../artifacts/phase-04/report-406.json) | None observed. |
 | [05: Capture a pinned V1 FCFS reference](build/phase-05-v1-fcfs-reference.md) | Complete | `feat/v1-baseline` | 2026-12-07 | 2026-12-17 | [Manifest](../.venv/phase-05-modal/fcfs-smoke/manifest.json), [decision trace](../.venv/phase-05-modal/fcfs-smoke/decisions.jsonl), and closeout entry below | None observed. |
+| [06: Replay V1 FCFS scheduling on CPU](build/phase-06-v1-fcfs-replay.md) | Complete | `feat/v1-baseline` | 2026-12-17 | 2026-12-19 | [Verification harness](phase-06-helper/verify_v1.py) and closeout entry below | None within Phase 06. |
 
 ## Activity
 
@@ -376,3 +377,30 @@ git diff --check
 - **Blockers:** None observed for Phase 05.
 - **Next action:** Await explicit Phase 06 approval. Its first planned check replays the saved four calls on CPU. [Roadmap](../PLANS.md#v1-fcfs-baseline)
 - **Evidence references:** [Phase context](context/phase-05-v1-fcfs-reference-context.md), [manifest](../.venv/phase-05-modal/fcfs-smoke/manifest.json), and [decision trace](../.venv/phase-05-modal/fcfs-smoke/decisions.jsonl).
+
+## 2026-12-19 17:54 MYT (UTC+08:00) — Phase 06: Technical closeout
+
+- **Status:** `In progress` → `Complete`. First Phase 06 log entry. The phase was authorized and started on 2026-12-17.
+- **Branch:** `feat/v1-baseline`, observed with `git status -sb`.
+- **Authorized scope:** CPU parity for the captured ample-KV FCFS case and an independent one-slot fixture. The user requested final review and closeout. [Phase build](build/phase-06-v1-fcfs-replay.md)
+- **Changes:** Added V1 request and batch state, scheduler-owned FCFS queues, chunked prefill under a shared token budget, and V1 dispatch and completion through the shared simulator. Added two independently runnable CPU checks. [Scheduler](../simulator/replica_scheduler.py) · [Simulator](../simulator/simulator.py) · [Harness](phase-06-helper/verify_v1.py)
+- **Red:** During implementation, `.\.venv\Scripts\python.exe -B harness/phase-06-helper/verify_v1.py --check smoke` exited 1 on call 2 with the legacy scheduler. It selected one token for A and omitted B's expected 63 prompt tokens.
+- **Green:** The same smoke command matched all four calls and all three state boundaries. A completed with four outputs and B with two, with first emissions on calls 1 and 3. All 7,521 usable blocks were recovered. The queue command verified five batches, admission in A, B, C order, one completion per request, and recovery of all 16 blocks.
+- **Refactor:** Split legacy and V1 dispatch and completion within the shared event loop. Closeout reran both Phase 06 checks and the legacy regressions after that integration.
+- **Verification:** Ran the commands below from the repository root. The unit suite passed 46 tests. Phase 02 completed 1,000 requests and generated 20,000 outputs. Phase 03 matched 14 pressure and 1,222 development calls, and its predictor run completed 1,000 requests and drained KV. Phase 04 passed all three seed-406 runs. Comparing the fresh report with the accepted report showed differences only in the three local wall-time fields. In memory, increasing B's expected block count on smoke call 2 and reversing waiting order on queue call 2 each returned status 1 with the expected call, boundary and field. Patching the capture loader to fail confirmed queue-check independence. Separate V1 runs detected stranded waiters and running requests with insufficient cache.
+- **Review:** Both approved acceptance checks passed. The working-tree whitespace check passed. A broader `git diff --check 9076be4` found one committed trailing space at `simulator/replica_scheduler.py:192`. This is a style follow-up. The interactive learning review is separate from technical acceptance.
+- **Operational evidence:** Reused the saved Phase 05 capture. `git check-ignore .venv/phase-05-modal/fcfs-smoke/manifest.json` confirmed workspace-local storage. The harness checks final queues, active batch, pending events and KV ownership.
+- **Limitations:** A fresh checkout needs the Phase 05 capture restored or recreated for smoke. No new GPU run was required. V1 replay uses fixed-duration batches and direct timestamp and output counts. A successful V1 fixture followed by `Simulator.get_metrics()` raised `AttributeError` because the metrics function reads the legacy request phase. V1 metrics integration, timing validation, KV pressure, recomputation and development-scale parity remain outside this acceptance.
+- **Blockers:** None within Phase 06.
+- **Next action:** Finish the Phase 06 learning review. Phase 07 requires separate approval.
+- **Evidence references:** [Phase context](context/phase-06-v1-fcfs-replay-context.md), [saved decision trace](../.venv/phase-05-modal/fcfs-smoke/decisions.jsonl), and [legacy seed-406 rescore](../.venv/phase06-closeout-legacy-406.json).
+
+```powershell
+.\.venv\Scripts\python.exe -B harness/phase-06-helper/verify_v1.py --check smoke
+.\.venv\Scripts\python.exe -B harness/phase-06-helper/verify_v1.py --check queue
+.\.venv\Scripts\python.exe -B -m unittest discover -s tests
+.\.venv\Scripts\python.exe -B harness/phase-02-helper/verify_phase_02_workload.py
+.\.venv\Scripts\python.exe -B harness/phase-03-helper/verify_phase_03.py
+.\.venv\Scripts\python.exe -B harness/phase-04-helper/refine_timing.py score --csv data/workloads/phase-04-held-out-406.csv --capture artifacts/phase-04/held-out-406 --candidate artifacts/phase-04/frozen-406.json --report .venv/phase06-closeout-legacy-406.json
+git diff --check
+```
