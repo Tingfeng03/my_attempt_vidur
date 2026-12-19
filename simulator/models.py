@@ -63,7 +63,7 @@ class V1Batch:
 class SchedulingDecision:
     """One scheduler call, including evictions when no batch can run."""
 
-    batch: Batch | None = None
+    batch: Batch | V1Batch | None = None
     preempted: tuple[Request, ...] = ()
 
 
@@ -86,5 +86,5 @@ class EventType(Enum):
 class Event:
     time: float
     kind: EventType
-    request: Request | None = None
-    batch: Batch | None = None
+    request: Request | V1Request | None = None
+    batch: Batch | V1Batch | None = None
