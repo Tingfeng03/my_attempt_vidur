@@ -5,9 +5,9 @@ import math
 from .event_queue import EventQueue
 from .kv_cache import KVCacheAllocator
 from .metrics import WorkloadMetrics, calculate_metrics
-from .models import Batch, BatchRecord, Event, EventType, Request, RequestPhase, SchedulingDecision
+from .models import Batch, BatchRecord, Event, EventType, Request, RequestPhase, SchedulingDecision, V1Request, V1Batch
 from .predictor import RandomForestPredictor
-from .replica_scheduler import ReplicaScheduler
+from .replica_scheduler import ReplicaScheduler, V1Scheduler
 from .request_generator import RequestGenerator
 
 
@@ -16,7 +16,7 @@ class Simulator:
         self,
         generator: RequestGenerator,
         events: EventQueue,
-        scheduler: ReplicaScheduler,
+        scheduler: ReplicaScheduler | V1Scheduler,
         kv_cache: KVCacheAllocator,
         predictor: RandomForestPredictor,
     ) -> None:
@@ -29,8 +29,8 @@ class Simulator:
         self.predictor = predictor
         self.now = 0.0
         self.waiting: list[Request] = []
-        self.active_batch: Batch | None = None
-        self.completed_requests: list[Request] = []
+        self.active_batch: Batch | V1Batch | None = None
+        self.completed_requests: list[Request | V1Request] = []
         self.batch_records: list[BatchRecord] = []
         self._run_succeeded = False
         self._run_completed_start = 0
@@ -82,8 +82,17 @@ class Simulator:
                 while decision.batch is None and decision.preempted:
                     decision = self.schedule_next_batch()
 
-        if self.waiting or self.active_batch is not None:
-            waiting_ids = [request.request_id for request in self.waiting]
+        # check for unfinished request
+        waiting_ids = []
+        if isinstance(self.scheduler, V1Scheduler):
+            if self.scheduler.has_unfinished_requests():
+                waiting_ids += [request.request_id for request in self.scheduler.running] + [request.request_id for request in self.scheduler.waiting]
+
+        else:
+            if self.waiting:
+                waiting_ids += [request.request_id for request in self.waiting]
+
+        if waiting_ids or self.active_batch is not None:
             raise RuntimeError(
                 f"Simulation stalled at time {self.now}: requests {waiting_ids} are "
                 "still waiting or a batch has no completion event. Check KV-cache capacity."
@@ -96,13 +105,38 @@ class Simulator:
             raise RuntimeError("Metrics require a successful simulation run")
         return calculate_metrics(self.completed_requests[self._run_completed_start:])
 
-    def on_arrival(self, request: Request) -> None:
-        self.waiting.append(request)
+    def on_arrival(self, request: Request | V1Request) -> None:
+        if isinstance(self.scheduler, V1Scheduler):
+            self.scheduler.add_request(request)
+        else:
+            self.waiting.append(request)
 
-    def on_batch_end(self, batch: Batch) -> None:
+    def on_batch_end(self, batch: Batch | V1Batch) -> None:
         if self.active_batch is not batch:
             raise RuntimeError("Batch completion does not match the active batch")
 
+        if isinstance(self.scheduler, V1Scheduler):
+            self._complete_v1_batch(batch)
+        else:
+            self._complete_legacy_batch(batch)
+
+        self.active_batch = None
+
+    def _complete_v1_batch(self, batch: V1Batch) -> None:
+        completed_requests = self.scheduler.on_batch_end(batch)
+
+        # record first token timing
+        for request in batch.requests:
+            if request.first_token_at is None and request.num_output_tokens > 0:
+                request.first_token_at = self.now
+
+        # record complete time
+        for request in completed_requests:
+            request.completed_at = self.now
+            self.completed_requests.append(request)
+
+
+    def _complete_legacy_batch(self, batch: Batch) -> None:
         for request, tokens in zip(batch.requests, batch.num_tokens):
             if request.phase == RequestPhase.PREFILL:
                 request.prefill_processed += tokens
@@ -125,28 +159,19 @@ class Simulator:
             else:
                 self.waiting.append(request)
 
-        self.active_batch = None
 
     def schedule_next_batch(self) -> SchedulingDecision:
         if self.active_batch is not None:
             return SchedulingDecision()
 
-        decision = self.scheduler.decide(self.waiting, self.kv_cache)
-        # vLLM prepends each victim in eviction order, reversing their waiting order.
-        for request in decision.preempted:
-            self.waiting.remove(request)
-            request.phase = RequestPhase.WAITING
-            request.prefill_processed = 0
-            self.waiting.insert(0, request)
+        if isinstance(self.scheduler, V1Scheduler):
+            decision = self._schedule_v1()
+        else:
+            decision = self._schedule_legacy()
 
         batch = decision.batch
         if batch is None:
             return decision
-
-        for request in batch.requests:
-            self.waiting.remove(request)
-            if request.phase == RequestPhase.WAITING:
-                request.phase = RequestPhase.PREFILL
 
         duration = self.predictor.estimate_seconds(batch)
         if not math.isfinite(duration) or duration <= 0:
@@ -160,4 +185,28 @@ class Simulator:
             request_ids=tuple(request.request_id for request in batch.requests),
             scheduled_tokens=tuple(batch.num_tokens),
         ))
+        return decision
+
+    def _schedule_v1(self) -> SchedulingDecision:
+        batch = self.scheduler.schedule()
+
+        return SchedulingDecision(batch)
+
+    def _schedule_legacy(self) -> SchedulingDecision:
+        decision = self.scheduler.decide(self.waiting, self.kv_cache)
+        # vLLM prepends each victim in eviction order, reversing their waiting order.
+        for request in decision.preempted:
+            self.waiting.remove(request)
+            request.phase = RequestPhase.WAITING
+            request.prefill_processed = 0
+            self.waiting.insert(0, request)
+
+        if decision.batch is None:
+            return decision
+
+        for request in decision.batch.requests:
+            self.waiting.remove(request)
+            if request.phase == RequestPhase.WAITING:
+                request.phase = RequestPhase.PREFILL
+
         return decision
