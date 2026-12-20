@@ -1,4 +1,4 @@
-"""Verify V1 scheduling against the Phase 05 capture and an FCFS queue fixture."""
+"""Verify V1 scheduling, FCFS admission, and KV-block allocation."""
 
 import argparse
 import json
@@ -11,7 +11,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(REPO_ROOT))
 
 from simulator.event_queue import EventQueue
-from simulator.kv_cache import KVCacheAllocator
+from simulator.kv_cache import KVCacheAllocator, V1KVCacheAllocator
 from simulator.models import EventType, V1Batch, V1Request
 from simulator.replica_scheduler import V1Scheduler
 from simulator.simulator import Simulator
@@ -255,9 +255,65 @@ def run_queue() -> None:
     print("Queue check passed. Five FCFS batches completed and all 16 KV blocks recovered.")
 
 
+def run_blocks() -> None:
+    manifest_path = CAPTURE_DIRECTORY / "manifest.json"
+    effective = json.loads(manifest_path.read_text(encoding="utf-8"))["effective"]
+    total_blocks = effective["usable_kv_blocks"]
+    block_size = effective["block_size"]
+    compare(16, block_size, "Blocks setup.block_size")
+    compare(7521, total_blocks, "Blocks setup.usable_kv_blocks")
+
+    cache = V1KVCacheAllocator(total_blocks=total_blocks, block_size=block_size)
+    request = V1Request(0, 0.0, 17, 1)
+    next_request = V1Request(1, 0.0, 1, 1)
+    initial = tuple(range(total_blocks))
+
+    def check_pool(boundary: str, a: tuple[int, ...], b: tuple[int, ...],
+                   free: tuple[int, ...]) -> None:
+        compare(a, cache.get_block_ids(request.request_id), f"{boundary}.A.block_ids")
+        compare(b, cache.get_block_ids(next_request.request_id), f"{boundary}.B.block_ids")
+        compare(len(free), cache.num_free_blocks, f"{boundary}.free_count")
+        actual = cache.get_free_block_ids()
+        compare(len(free), len(actual), f"{boundary}.free_queue.length")
+        for index, expected in enumerate(free):
+            compare(expected, actual[index], f"{boundary}.free_queue[{index}]")
+        owned = set(a + b)
+        for block_id in initial:
+            compare(int(block_id in owned), cache.get_ref_count(block_id),
+                    f"{boundary}.ref_count[{block_id}]")
+
+    check_pool("Call 0 initial", (), (), initial)
+    for call, (scheduled, ids) in enumerate(((15, (0,)), (1, (0,)), (1, (0, 1))), start=1):
+        before = request.num_computed_tokens
+        cache.reserve(request, scheduled)
+        compare(before, request.num_computed_tokens, f"Call {call} after_reserve.computed_tokens")
+        request.num_computed_tokens += scheduled
+        check_pool(f"Call {call} after_reserve", ids, (), initial[len(ids):])
+
+    too_many_tokens = total_blocks * block_size
+    compare(False, cache.can_reserve(request, too_many_tokens), "Call 4 before_reserve.can_reserve")
+    check_pool("Call 4 before_reserve", (0, 1), (), initial[2:])
+    rejected = False
+    try:
+        cache.reserve(request, too_many_tokens)
+    except ValueError:
+        rejected = True
+    compare(True, rejected, "Call 4 after_reserve.rejected")
+    check_pool("Call 4 after_reserve", (0, 1), (), initial[2:])
+
+    cache.release(request)
+    released = initial[2:] + (1, 0)
+    check_pool("Call 5 after_release", (), (), released)
+    cache.reserve(next_request, 1)
+    check_pool("Call 6 after_reserve", (), (2,), released[1:])
+    cache.release(next_request)
+    check_pool("Call 7 after_release", (), (), released[1:] + (2,))
+    print(f"Blocks check passed. Growth, rejection and release verified. All {total_blocks} blocks free.")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    checks = {"smoke": run_smoke, "queue": run_queue}
+    checks = {"smoke": run_smoke, "queue": run_queue, "blocks": run_blocks}
     parser.add_argument("--check", choices=checks, required=True)
     args = parser.parse_args()
     try:
