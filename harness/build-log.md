@@ -15,6 +15,7 @@ and unresolved context belong in the linked phase context.
 | [04: Held-out scheduling and timing validation](build/phase-04-held-out-timing-validation.md) | Complete | `feat/baseline-scheduling-and-workload-evaluation` | 2026-12-06 | 2026-12-07 | [Context](context/phase-04-held-out-timing-validation-context.md) and [accepted seed-406 report](../artifacts/phase-04/report-406.json) | None observed. |
 | [05: Capture a pinned V1 FCFS reference](build/phase-05-v1-fcfs-reference.md) | Complete | `feat/v1-baseline` | 2026-12-07 | 2026-12-17 | [Manifest](../.venv/phase-05-modal/fcfs-smoke/manifest.json), [decision trace](../.venv/phase-05-modal/fcfs-smoke/decisions.jsonl), and closeout entry below | None observed. |
 | [06: Replay V1 FCFS scheduling on CPU](build/phase-06-v1-fcfs-replay.md) | Complete | `feat/v1-baseline` | 2026-12-17 | 2026-12-19 | [Verification harness](phase-06-helper/verify_v1.py) and closeout entry below | None within Phase 06. |
+| [07: V1 physical KV-cache management and preemption](build/phase-07-v1-kv-cache-and-preemption.md) | Complete | `feat/v1-baseline` | 2026-12-20 | 2026-12-20 | [Replay harness](phase-06-helper/verify_v1.py) and technical closeout below | None within Phase 07. |
 
 ## Activity
 
@@ -402,5 +403,37 @@ git diff --check
 .\.venv\Scripts\python.exe -B harness/phase-02-helper/verify_phase_02_workload.py
 .\.venv\Scripts\python.exe -B harness/phase-03-helper/verify_phase_03.py
 .\.venv\Scripts\python.exe -B harness/phase-04-helper/refine_timing.py score --csv data/workloads/phase-04-held-out-406.csv --capture artifacts/phase-04/held-out-406 --candidate artifacts/phase-04/frozen-406.json --report .venv/phase06-closeout-legacy-406.json
+git diff --check
+```
+
+## 2026-12-20 21:03 MYT (UTC+08:00) — Phase 07: Technical closeout
+
+- **Status:** `In progress` → `Complete`. First Phase 07 entry. The user authorized implementation on 2026-12-20 and approved recording technical closeout the same day.
+- **Branch:** `feat/v1-baseline`, observed with `git status --short --branch`.
+- **Authorized scope:** [Phase 07 build](build/phase-07-v1-kv-cache-and-preemption.md). Physical allocation, FCFS preemption and recomputation, and matched-arrival CPU replay with prefix caching disabled.
+- **Changes:** Added physical block tables and references, tail-victim preemption, requeue and allocation retries, and a V1 capacity check before execution. Extended the [collector](phase-07-helper/capture_v1.py) and [replay harness](phase-06-helper/verify_v1.py) for constrained and development workloads. Implementation commits include `8994551`, `702b561`, `5579dcc`, `9f6e21f` and `54e24dc`. The development harness and context edits were in the worktree at closeout.
+- **Red:** The `blocks` command below initially exited 1 on call 6 because token counts could not distinguish two allocation histories. The `pressure` command exited 1 on call 2 at `after_schedule.selected`. The CPU selected no work while vLLM scheduled one token for A. Focused checks also exposed assignment after self-preemption and immediate readmission of a victim.
+- **Green:** The same `blocks` check verified growth at token 17, unchanged ownership and free order on rejection, reverse release and recovery of 7,521 blocks. All five pressure calls matched. B lost its block on call 2, retained its first output and simulated first-token time, and resumed on call 4 with 16 repeated tokens out of 17 scheduled. Both requests finished with three outputs and both blocks returned.
+- **Refactor:** V1 snapshots now read the shared physical allocator. Smoke, pressure and development use one replay loop. The legacy allocator remains available to the earlier scheduler paths.
+- **Verification:** Ran the commands below. Smoke matched four calls and queue passed five batches with all 16 blocks recovered. Development matched all 1,156 calls at the three recorded boundaries. All 1,000 requests completed exactly once with 20,000 outputs, queues and events drained, and all 7,499 usable blocks returned. The unit suite passed 46 tests. Phase 02 completed 1,000 requests. Phase 03 matched 14 pressure and 1,222 development calls and drained its 1,000-request predictor run. Phase 04 passed all three seed-406 runs. Comparing the parsed [fresh report](../.venv/phase07-closeout-legacy-406.json) with the [accepted report](../artifacts/phase-04/report-406.json) after removing each pair's `wall_seconds` yielded exact equality.
+- **Review:** After correcting retry and admission logic, focused CPU fixtures verified self-preemption, two victims in tail order, blocked head-of-queue admission and chunked recomputation without early emission. With 64 KV slots, 32 prompt tokens plus 33 outputs completed and 32 plus 34 failed before any batch. An in-memory change to B's expected block count produced the call 1 `after_step.requests.b.blocks` diagnostic. The working-tree whitespace check passed. The user closed cosmetic findings without further work and approved technical closeout.
+- **Operational evidence:** A connection failure preceded the successful [pressure run](https://modal.com/apps/brendansong04/main/ap-fPV60SrpMmcK00vKfJzK3r). Development startup first failed resolving a local CSV path in the container. Moving resolution to the local entrypoint fixed it. A subsequent attempt rejected a PCIe GPU. The [successful run](https://modal.com/apps/brendansong04/main/ap-vdL5aQsunV6YqDqK3ny9NR) used the pinned A100-SXM4-80GB. Both successful jobs exited 0 with an NCCL process-group shutdown warning. Git ignore checks confirmed workspace-local capture manifests.
+- **Limitations:** A fresh checkout requires restored or recreated captures. Development observed zero preemptions. The constrained trace provides that evidence. The infeasibility diagnostic is local and the pinned engine's response to individually impossible requests remains unverified. Fixed-duration replay establishes scheduling and KV parity only. Timing validation and prefix caching remain outside acceptance.
+- **Blockers:** None within Phase 07.
+- **Next action:** Conduct the separate learning review. Phase 08 requires explicit user approval.
+- **Evidence references:** [Phase context](context/phase-07-v1-kv-cache-and-preemption-context.md), [pressure manifest](../.venv/phase-07-modal/pressure/manifest.json), [pressure decisions](../.venv/phase-07-modal/pressure/decisions.jsonl), [development manifest](../.venv/phase-07-modal/development/manifest.json), [development decisions](../.venv/phase-07-modal/development/decisions.jsonl).
+
+```powershell
+.\.venv\Scripts\python.exe -X utf8 -B -m modal run harness/phase-07-helper/capture_v1.py --scenario pressure --output-dir .venv/phase-07-modal/pressure
+.\.venv\Scripts\python.exe -X utf8 -B -m modal run harness/phase-07-helper/capture_v1.py --scenario development --output-dir .venv/phase-07-modal/development
+.\.venv\Scripts\python.exe -B harness/phase-06-helper/verify_v1.py --check blocks
+.\.venv\Scripts\python.exe -B harness/phase-06-helper/verify_v1.py --check smoke
+.\.venv\Scripts\python.exe -B harness/phase-06-helper/verify_v1.py --check queue
+.\.venv\Scripts\python.exe -B harness/phase-06-helper/verify_v1.py --check pressure
+.\.venv\Scripts\python.exe -B harness/phase-06-helper/verify_v1.py --check development
+.\.venv\Scripts\python.exe -B -m unittest discover -s tests
+.\.venv\Scripts\python.exe -B harness/phase-02-helper/verify_phase_02_workload.py
+.\.venv\Scripts\python.exe -B harness/phase-03-helper/verify_phase_03.py
+.\.venv\Scripts\python.exe -B harness/phase-04-helper/refine_timing.py score --csv data/workloads/phase-04-held-out-406.csv --capture artifacts/phase-04/held-out-406 --candidate artifacts/phase-04/frozen-406.json --report .venv/phase07-closeout-legacy-406.json
 git diff --check
 ```
