@@ -1,9 +1,14 @@
-"""Capture FCFS preemption and recomputation on the pinned vLLM V1 engine on Modal."""
+"""Capture pressure and development traces on the pinned vLLM V1 engine."""
 
+import csv
+import gzip
+from hashlib import sha256
 from importlib.metadata import distribution
 import json
+import math
 from pathlib import Path
 from platform import python_version
+import time
 from urllib.parse import unquote
 
 import modal
@@ -58,6 +63,36 @@ image = (
         "VLLM_NO_USAGE_STATS": "1",
     })
 )
+
+
+def load_development_workload(path: Path) -> list[dict]:
+    rows = []
+    seen = set()
+    with path.open(encoding="utf-8", newline="") as stream:
+        reader = csv.DictReader(stream)
+        required = {"request_id", "arrival_seconds", "prompt_tokens", "output_tokens"}
+        if not required.issubset(reader.fieldnames or ()):
+            raise ValueError(f"{path}: missing required workload columns")
+        for line, row in enumerate(reader, start=2):
+            try:
+                request_id = (row["request_id"] or "").strip()
+                arrival = float(row["arrival_seconds"])
+                prompt = int(row["prompt_tokens"])
+                output = int(row["output_tokens"])
+            except (TypeError, ValueError) as error:
+                raise ValueError(f"{path}:{line}: invalid workload row") from error
+            if not request_id or request_id in seen:
+                raise ValueError(f"{path}:{line}: empty or duplicate request ID {request_id!r}")
+            if not math.isfinite(arrival) or arrival < 0:
+                raise ValueError(f"{path}:{line}: invalid arrival time {arrival!r}")
+            if prompt <= 0 or output <= 0 or prompt + output > 4096:
+                raise ValueError(f"{path}:{line}: invalid token lengths {prompt}, {output}")
+            seen.add(request_id)
+            rows.append(dict(request_id=request_id, arrival_seconds=arrival,
+                             prompt_tokens=prompt, output_tokens=output))
+    if len(rows) != 1000:
+        raise ValueError(f"{path}: expected 1,000 requests, got {len(rows)}")
+    return sorted(rows, key=lambda row: row["arrival_seconds"])
 
 
 def snapshot(scheduler):
@@ -125,6 +160,11 @@ def verify_configuration(manifest):
         "speculative_decoding": False,
     }
     effective = manifest["effective"]
+    if manifest["scenario"] == "development":
+        expected.update(max_model_len=4096, max_num_batched_tokens=2048, max_num_seqs=128)
+        del expected["num_gpu_blocks"], expected["usable_kv_blocks"]
+        if not 0 < effective["usable_kv_blocks"] <= effective["num_gpu_blocks"]:
+            raise RuntimeError(f"Invalid KV capacity: {effective}")
     for key, value in expected.items():
         if effective[key] != value:
             raise RuntimeError(f"Expected {key}={value!r}, got {effective[key]!r}")
@@ -163,7 +203,7 @@ def observe_pressure(before, after, scheduled, recompute_until):
     return preempted, resumed, recomputed
 
 
-def capture_trace(engine, scheduler):
+def capture_trace(engine, scheduler, workload):
     from vllm import SamplingParams
 
     records = []
@@ -192,16 +232,28 @@ def capture_trace(engine, scheduler):
 
     scheduler.schedule = observe_schedule
     try:
-        for step in range(1, 9):
-            arrivals = list(REQUESTS) if step == 1 else []
-            for request_id in arrivals:
-                prompt, output = REQUESTS[request_id]
+        started = time.perf_counter()
+        cursor = 0
+        while cursor < len(workload) or engine.has_unfinished_requests():
+            elapsed = time.perf_counter() - started
+            if not engine.has_unfinished_requests() and cursor < len(workload):
+                delay = workload[cursor]["arrival_seconds"] - elapsed
+                if delay > 0:
+                    time.sleep(delay)
+                    continue
+            arrivals = []
+            while cursor < len(workload) and workload[cursor]["arrival_seconds"] <= elapsed:
+                row = workload[cursor]
+                request_id = row["request_id"]
                 engine.add_request(
                     request_id,
-                    {"prompt_token_ids": [PROMPT_TOKEN_ID] * prompt},
-                    SamplingParams(n=1, temperature=0, max_tokens=output,
+                    {"prompt_token_ids": [PROMPT_TOKEN_ID] * row["prompt_tokens"]},
+                    SamplingParams(n=1, temperature=0, max_tokens=row["output_tokens"],
                                    ignore_eos=True, detokenize=False),
                 )
+                arrivals.append(request_id)
+                cursor += 1
+            step = len(records) + 1
             outputs = engine.step()
             if len(records) != step:
                 raise RuntimeError(f"Expected one scheduler call during engine step {step}")
@@ -220,8 +272,8 @@ def capture_trace(engine, scheduler):
                     completed[request_id] = count
             records[-1].update(arrivals=arrivals, emitted=emitted, completed=completed,
                                after_step=snapshot(scheduler))
-            if not engine.has_unfinished_requests():
-                break
+            if not any(records[-1][field] for field in ("selected", "preempted", "completed")):
+                raise RuntimeError(f"Engine made no scheduling progress on call {step}")
     finally:
         scheduler.schedule = original_schedule
     return initial, records
@@ -229,7 +281,7 @@ def capture_trace(engine, scheduler):
 
 @app.function(image=image, gpu="A100-80GB", timeout=900,
               secrets=[modal.Secret.from_name(HF_SECRET)])
-def run_reference():
+def run_reference(scenario, workload, workload_sha256):
     import torch
     import transformers
     import vllm
@@ -245,18 +297,22 @@ def run_reference():
     if torch.cuda.device_count() != 1 or gpu != EXPECTED_GPU:
         raise RuntimeError(f"Expected one {EXPECTED_GPU}, got {torch.cuda.device_count()} x {gpu}")
 
+    options = ENGINE_OPTIONS.copy()
+    if scenario == "development":
+        options.update(max_model_len=4096, max_num_batched_tokens=2048, max_num_seqs=128)
+        del options["num_gpu_blocks_override"]
     engine = LLMEngine.from_engine_args(EngineArgs(
         model=MODEL, revision=MODEL_REVISION, tokenizer_revision=MODEL_REVISION,
-        **ENGINE_OPTIONS,
+        **options,
     ))
     scheduler = engine.engine_core.engine_core.scheduler
     runner = engine.model_executor.driver_worker.model_runner
     attention_backends = sorted({group.backend.get_name() for groups in runner.attn_groups
                                  for group in groups})
     config = engine.vllm_config
-    initial, records = capture_trace(engine, scheduler)
+    initial, records = capture_trace(engine, scheduler, workload)
     manifest = {
-        "scenario": "pressure",
+        "scenario": scenario,
         "vllm_commit": VLLM_COMMIT,
         "vllm_version": vllm.__version__,
         "wheel": installed,
@@ -271,7 +327,7 @@ def run_reference():
         "model": MODEL,
         "model_revision": MODEL_REVISION,
         "tokenizer_revision": MODEL_REVISION,
-        "engine_options": ENGINE_OPTIONS,
+        "engine_options": options,
         "effective": {
             "policy": scheduler.policy.value,
             "dtype": str(config.model_config.dtype),
@@ -286,21 +342,46 @@ def run_reference():
             "speculative_decoding": config.speculative_config is not None,
         },
         "prompt_token_id": PROMPT_TOKEN_ID,
-        "workload": {key: {"prompt_tokens": prompt, "output_tokens": output}
-                     for key, (prompt, output) in REQUESTS.items()},
+        "workload": {
+            row["request_id"]: {k: row[k] for k in ("prompt_tokens", "output_tokens")}
+            for row in workload
+        },
     }
-    return json.dumps({"manifest": manifest, "initial": initial, "records": records})
+    if scenario == "development":
+        manifest["workload_sha256"] = workload_sha256
+    return gzip.compress(json.dumps({"manifest": manifest, "initial": initial,
+                                     "records": records}).encode("utf-8"))
+
+
+def verify_development(manifest, records, initial, workload):
+    expected = {row["request_id"]: row["output_tokens"] for row in workload}
+    arrivals = [name for record in records for name in record["arrivals"]]
+    if arrivals != list(expected):
+        raise RuntimeError("Development arrivals differ from the ordered workload")
+    completions = [item for record in records for item in record["completed"].items()]
+    if len(completions) != len(expected) or dict(completions) != expected:
+        raise RuntimeError("Development completions differ from the declared output lengths")
+    if records[-1]["after_step"] != initial:
+        raise RuntimeError("Development capture did not return to initial empty state")
 
 
 @app.local_entrypoint()
 def main(output_dir: str, scenario: str = "pressure"):
-    """Capture and verify the pinned pressure scenario."""
-    if scenario != "pressure":
+    """Capture and verify one workload on the pinned engine."""
+    if scenario not in ("pressure", "development"):
         raise ValueError(f"Unsupported scenario: {scenario}")
     destination = Path(output_dir)
     if destination.exists():
         raise FileExistsError(f"Choose a fresh output directory: {destination}")
-    capture = json.loads(run_reference.remote())
+    if scenario == "pressure":
+        workload = [dict(request_id=name, arrival_seconds=0.0, prompt_tokens=prompt,
+                         output_tokens=output) for name, (prompt, output) in REQUESTS.items()]
+        digest = None
+    else:
+        csv_path = Path(__file__).resolve().parents[2] / "data/workloads/phase-02-development.csv"
+        workload = load_development_workload(csv_path)
+        digest = sha256(csv_path.read_bytes()).hexdigest()
+    capture = json.loads(gzip.decompress(run_reference.remote(scenario, workload, digest)))
     manifest = capture["manifest"]
     records = capture["records"]
     manifest["modal_image_id"] = image.object_id
@@ -311,5 +392,8 @@ def main(output_dir: str, scenario: str = "pressure"):
         for record in records:
             trace.write(json.dumps(record) + "\n")
     verify_configuration(manifest)
-    verify_trace(records, capture["initial"])
+    if scenario == "pressure":
+        verify_trace(records, capture["initial"])
+    else:
+        verify_development(manifest, records, capture["initial"], workload)
     print(f"Verified {len(records)} FCFS decisions and wrote {destination}")

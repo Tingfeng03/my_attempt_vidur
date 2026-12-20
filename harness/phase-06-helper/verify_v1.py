@@ -1,6 +1,8 @@
 """Verify V1 scheduling, FCFS admission, and KV-block allocation."""
 
 import argparse
+import csv
+from hashlib import sha256
 import json
 import sys
 from pathlib import Path
@@ -18,6 +20,8 @@ from simulator.simulator import Simulator
 
 CAPTURE_DIRECTORY = REPO_ROOT / ".venv" / "phase-05-modal" / "fcfs-smoke"
 PRESSURE_DIRECTORY = REPO_ROOT / ".venv" / "phase-07-modal" / "pressure"
+DEVELOPMENT_DIRECTORY = REPO_ROOT / ".venv" / "phase-07-modal" / "development"
+DEVELOPMENT_CSV = REPO_ROOT / "data" / "workloads" / "phase-02-development.csv"
 VLLM_COMMIT = "42172ad18fbc22c89d0063184e4570cc84186e16"
 
 
@@ -31,7 +35,7 @@ def load_reference(capture_directory: Path = CAPTURE_DIRECTORY) -> tuple[dict, l
     except FileNotFoundError as error:
         plan = (
             "phase-07-v1-kv-cache-and-preemption.md"
-            if capture_directory == PRESSURE_DIRECTORY
+            if capture_directory in (PRESSURE_DIRECTORY, DEVELOPMENT_DIRECTORY)
             else "phase-05-v1-fcfs-reference.md"
         )
         raise FileNotFoundError(
@@ -157,6 +161,43 @@ def run_pressure() -> None:
     replay_capture(manifest, decisions, check_pressure=True)
 
 
+def run_development() -> None:
+    manifest, decisions = load_reference(DEVELOPMENT_DIRECTORY)
+    compare("development", manifest.get("scenario"), "manifest.scenario")
+    compare(VLLM_COMMIT, manifest.get("vllm_commit"), "manifest.vllm_commit")
+    compare(sha256(DEVELOPMENT_CSV.read_bytes()).hexdigest(),
+            manifest.get("workload_sha256"), "manifest.workload_sha256")
+    with DEVELOPMENT_CSV.open(encoding="utf-8", newline="") as stream:
+        rows = sorted(csv.DictReader(stream), key=lambda row: float(row["arrival_seconds"]))
+    workload = {
+        row["request_id"]: {key: int(row[key]) for key in ("prompt_tokens", "output_tokens")}
+        for row in rows
+    }
+    compare(1000, len(workload), "development.request_count")
+    compare(workload, manifest["workload"], "manifest.workload")
+    compare(list(workload), [name for row in decisions for name in row["arrivals"]],
+            "development.arrival_order")
+    compare(list(range(1, len(decisions) + 1)), [row["step"] for row in decisions],
+            "development.scheduler_calls")
+    effective = manifest["effective"]
+    for field, expected in {
+        "policy": "fcfs",
+        "max_model_len": 4096,
+        "max_num_batched_tokens": 2048,
+        "max_num_seqs": 128,
+        "block_size": 16,
+        "chunked_prefill": True,
+        "prefix_caching": False,
+        "speculative_decoding": False,
+    }.items():
+        compare(expected, effective.get(field), f"manifest.effective.{field}")
+    compare(True, 0 < effective["usable_kv_blocks"] <= effective["num_gpu_blocks"],
+            "manifest.effective.valid_kv_capacity")
+    replay_capture(manifest, decisions, check_pressure=True, verbose=False)
+    print(f"Development matched {len(decisions)} calls and completed {len(workload)} requests. "
+          f"All {effective['usable_kv_blocks']} KV blocks recovered.")
+
+
 def compare_pressure(decision, before, after, selected, recompute_until, boundary):
     # Victims move from running to the front of waiting in reverse eviction order.
     preempted = [
@@ -186,7 +227,9 @@ def compare_pressure(decision, before, after, selected, recompute_until, boundar
     compare(decision["recomputed_tokens"], recomputed, f"{boundary}.recomputed_tokens")
 
 
-def replay_capture(manifest: dict, decisions: list[dict], *, check_pressure: bool = False) -> None:
+def replay_capture(
+    manifest: dict, decisions: list[dict], *, check_pressure: bool = False, verbose: bool = True
+) -> None:
     simulator = build_simulator(manifest)
     scheduler = simulator.scheduler
     workload = manifest["workload"]
@@ -251,7 +294,8 @@ def replay_capture(manifest: dict, decisions: list[dict], *, check_pressure: boo
         compare(decision["emitted"], emitted, f"{call} after_step.emitted")
         compare(decision["completed"], completed, f"{call} after_step.completed")
         compare(decision["after_step"], snapshot(scheduler, reference_ids), f"{call} after_step")
-        print(f"{call} selections, emissions, completions, and state match", flush=True)
+        if verbose:
+            print(f"{call} selections, emissions, completions, and state match", flush=True)
 
     completed_outputs = sorted(
         (reference_ids[request.request_id], request.num_output_tokens)
@@ -393,7 +437,13 @@ def run_blocks() -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    checks = {"smoke": run_smoke, "queue": run_queue, "blocks": run_blocks, "pressure": run_pressure}
+    checks = {
+        "smoke": run_smoke,
+        "queue": run_queue,
+        "blocks": run_blocks,
+        "pressure": run_pressure,
+        "development": run_development,
+    }
     parser.add_argument("--check", choices=checks, required=True)
     args = parser.parse_args()
     try:
