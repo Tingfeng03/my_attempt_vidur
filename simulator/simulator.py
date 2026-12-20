@@ -42,6 +42,7 @@ class Simulator:
         self.batch_records.clear()
         requests = list(self.generator.generate())
         seen_ids = set()
+        # request validation
         for request in requests:
             if request.request_id in seen_ids:
                 raise ValueError(f"Duplicate request ID: {request.request_id}")
@@ -61,6 +62,17 @@ class Simulator:
                 )
             if not math.isfinite(request.arrived_at) or request.arrived_at < 0:
                 raise ValueError(f"Request {request.request_id} has an invalid arrival time")
+            # check for impossible request
+            if isinstance(self.scheduler, V1Scheduler):
+                peak_KV_tokens_required = request.prompt_tokens + request.output_tokens - 1
+                total_usable_capacity = self.kv_cache.total_blocks * self.kv_cache.block_size
+
+                if (peak_KV_tokens_required > total_usable_capacity):
+                    raise ValueError(
+                        f"Request {request.request_id}, required tokens exceed available capacity \n"
+                        f"Required Tokens: {peak_KV_tokens_required} \n"
+                        f"Available Capacity: {total_usable_capacity}"
+                    )
 
         for input_order, request in enumerate(requests):
             request.input_order = input_order
