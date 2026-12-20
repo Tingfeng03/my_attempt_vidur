@@ -14,6 +14,7 @@ class V1RequestPhase(Enum):
     WAITING = auto()
     RUNNING = auto()
     FINISHED = auto()
+    PREEMPTED = auto()
 
 @dataclass
 class Request:

@@ -156,15 +156,32 @@ class V1Scheduler:
             request.num_computed_tokens += num_tokens
             remaining_budget -= num_tokens
 
+        preempt_any = False
         for request in self.running:
             if remaining_budget == 0:
                 break
 
             num_tokens = min(request.num_new_tokens, remaining_budget)
-            if num_tokens > 0 and self.kv_cache.can_reserve(request, num_tokens):
-                assign(request, num_tokens)
+            if num_tokens > 0:
+                # retry allocation 
+                preempt_current = False
+                while not (self.kv_cache.can_reserve(request, num_tokens)):
+                    victim_request = self.running.pop()
+                    self._preempt(victim_request)
+                    preempt_any = True
+                    # stop trying if it reaches current request
+                    if (victim_request is request):
+                        preempt_current = True
+                        break
+                if not preempt_current:
+                    assign(request, num_tokens)
 
-        while self.waiting and remaining_budget > 0 and len(self.running) < self.max_num_seqs:
+        while (
+            not preempt_any
+            and self.waiting 
+            and remaining_budget > 0 
+            and len(self.running) < self.max_num_seqs
+        ):
             request = self.waiting[0]
             num_tokens = min(request.num_new_tokens, remaining_budget)
             if num_tokens <= 0 or not self.kv_cache.can_reserve(request, num_tokens):
@@ -200,3 +217,9 @@ class V1Scheduler:
                 completed_requests.append(request)
 
         return completed_requests
+
+    def _preempt(self, request: V1Request) -> None:
+        self.kv_cache.release(request)
+        request.num_computed_tokens = 0
+        request.status = V1RequestPhase.PREEMPTED
+        self.waiting.appendleft(request)
