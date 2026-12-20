@@ -17,6 +17,7 @@ from simulator.replica_scheduler import V1Scheduler
 from simulator.simulator import Simulator
 
 CAPTURE_DIRECTORY = REPO_ROOT / ".venv" / "phase-05-modal" / "fcfs-smoke"
+PRESSURE_DIRECTORY = REPO_ROOT / ".venv" / "phase-07-modal" / "pressure"
 VLLM_COMMIT = "42172ad18fbc22c89d0063184e4570cc84186e16"
 
 
@@ -28,10 +29,14 @@ def load_reference(capture_directory: Path = CAPTURE_DIRECTORY) -> tuple[dict, l
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         trace = decisions_path.read_text(encoding="utf-8")
     except FileNotFoundError as error:
+        plan = (
+            "phase-07-v1-kv-cache-and-preemption.md"
+            if capture_directory == PRESSURE_DIRECTORY
+            else "phase-05-v1-fcfs-reference.md"
+        )
         raise FileNotFoundError(
-            f"Missing Phase 05 capture file {error.filename}. "
-            "Restore the capture or recreate it using "
-            "harness/build/phase-05-v1-fcfs-reference.md."
+            f"Missing capture file {error.filename}. "
+            f"Restore the capture or recreate it using harness/build/{plan}."
         ) from error
 
     decisions = [
@@ -125,12 +130,70 @@ def run_smoke() -> None:
     }.items():
         compare(expected, effective.get(field), f"manifest.effective.{field}")
     compare([1, 2, 3, 4], [row["step"] for row in decisions], "Trace calls")
+    replay_capture(manifest, decisions)
 
+
+def run_pressure() -> None:
+    manifest, decisions = load_reference(PRESSURE_DIRECTORY)
+    compare("pressure", manifest.get("scenario"), "manifest.scenario")
+    compare(VLLM_COMMIT, manifest.get("vllm_commit"), "manifest.vllm_commit")
+    for field, expected in {
+        "policy": "fcfs",
+        "max_model_len": 32,
+        "max_num_batched_tokens": 32,
+        "max_num_seqs": 2,
+        "block_size": 16,
+        "num_gpu_blocks": 3,
+        "usable_kv_blocks": 2,
+        "chunked_prefill": True,
+        "prefix_caching": False,
+        "speculative_decoding": False,
+    }.items():
+        compare(expected, manifest["effective"].get(field), f"manifest.effective.{field}")
+    compare({"a": {"prompt_tokens": 16, "output_tokens": 3},
+             "b": {"prompt_tokens": 16, "output_tokens": 3}},
+            manifest["workload"], "manifest.workload")
+    compare([1, 2, 3, 4, 5], [row["step"] for row in decisions], "Trace calls")
+    replay_capture(manifest, decisions, check_pressure=True)
+
+
+def compare_pressure(decision, before, after, selected, recompute_until, boundary):
+    # Victims move from running to the front of waiting in reverse eviction order.
+    preempted = [
+        name for name in reversed(after["waiting"])
+        if name in before["running"] and after["requests"][name]["status"] == "PREEMPTED"
+    ]
+    for name in preempted:
+        computed = before["requests"][name]["computed_tokens"]
+        recompute_until[name] = max(computed, recompute_until.get(name, 0))
+
+    resumed = []
+    recomputed = {}
+    for name, tokens in selected:
+        state = before["requests"][name]
+        if state["status"] == "PREEMPTED":
+            resumed.append(name)
+        if name in recompute_until:
+            start = state["computed_tokens"]
+            end = min(start + tokens, recompute_until[name])
+            if end > start:
+                recomputed[name] = end - start
+            if start + tokens >= recompute_until[name]:
+                del recompute_until[name]
+
+    compare(decision["preempted"], preempted, f"{boundary}.preempted")
+    compare(decision["resumed"], resumed, f"{boundary}.resumed")
+    compare(decision["recomputed_tokens"], recomputed, f"{boundary}.recomputed_tokens")
+
+
+def replay_capture(manifest: dict, decisions: list[dict], *, check_pressure: bool = False) -> None:
     simulator = build_simulator(manifest)
     scheduler = simulator.scheduler
     workload = manifest["workload"]
     reference_ids = list(workload)
     request_ids = {name: index for index, name in enumerate(reference_ids)}
+    recompute_until: dict[str, int] = {}
+    first_token_times: dict[str, float] = {}
 
     for decision in decisions:
         call = f"Call {decision['step']}"
@@ -153,7 +216,11 @@ def run_smoke() -> None:
                 for request, tokens in zip(batch.requests, batch.num_tokens, strict=True)
             ]
         compare(decision["selected"], actual, f"{call} after_schedule.selected")
-        compare(decision["after_schedule"], snapshot(scheduler, reference_ids), f"{call} after_schedule")
+        after_schedule = snapshot(scheduler, reference_ids)
+        compare(decision["after_schedule"], after_schedule, f"{call} after_schedule")
+        if check_pressure:
+            compare_pressure(decision, before, after_schedule, actual, recompute_until,
+                             f"{call} after_schedule")
 
         completed_before = len(simulator.completed_requests)
         if batch is not None:
@@ -173,6 +240,10 @@ def run_smoke() -> None:
                 count = request.num_output_tokens - before["requests"][name]["output_tokens"]
                 if count:
                     emitted[name] = count
+                    first_token_times.setdefault(name, simulator.now)
+                if check_pressure:
+                    compare(first_token_times.get(name), request.first_token_at,
+                            f"{call} after_step.requests.{name}.first_token_at")
         completed = {
             reference_ids[request.request_id]: request.num_output_tokens
             for request in simulator.completed_requests[completed_before:]
@@ -187,11 +258,12 @@ def run_smoke() -> None:
         for request in simulator.completed_requests
     )
     expected_outputs = sorted((name, spec["output_tokens"]) for name, spec in workload.items())
-    compare(expected_outputs, completed_outputs, "Call 4 final.completed")
-    compare(None, simulator.active_batch, "Call 4 final.active_batch")
-    compare(False, bool(simulator.events), "Call 4 final.pending_events")
-    compare(False, scheduler.has_unfinished_requests(), "Call 4 final.unfinished_requests")
-    check_cache_drained(scheduler.kv_cache, reference_ids, "Call 4 final")
+    final = f"Call {decisions[-1]['step']} final"
+    compare(expected_outputs, completed_outputs, f"{final}.completed")
+    compare(None, simulator.active_batch, f"{final}.active_batch")
+    compare(False, bool(simulator.events), f"{final}.pending_events")
+    compare(False, scheduler.has_unfinished_requests(), f"{final}.unfinished_requests")
+    check_cache_drained(scheduler.kv_cache, reference_ids, final)
 
 
 def run_queue() -> None:
@@ -321,7 +393,7 @@ def run_blocks() -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    checks = {"smoke": run_smoke, "queue": run_queue, "blocks": run_blocks}
+    checks = {"smoke": run_smoke, "queue": run_queue, "blocks": run_blocks, "pressure": run_pressure}
     parser.add_argument("--check", choices=checks, required=True)
     args = parser.parse_args()
     try:
