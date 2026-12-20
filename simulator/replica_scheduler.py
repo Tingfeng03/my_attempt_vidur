@@ -4,7 +4,7 @@ from collections import deque
 from collections.abc import Sequence
 from math import ceil
 
-from .kv_cache import KVCacheAllocator
+from .kv_cache import KVCacheAllocator, V1KVCacheAllocator
 from .models import Batch, Request, RequestPhase, SchedulingDecision, V1Batch, V1Request, V1RequestPhase
 
 
@@ -125,7 +125,7 @@ class VLLMReplicaScheduler(ReplicaScheduler):
 
 
 class V1Scheduler:
-    def __init__(self, max_num_seqs: int, max_num_batched_tokens: int, kv_cache: KVCacheAllocator):
+    def __init__(self, max_num_seqs: int, max_num_batched_tokens: int, kv_cache: V1KVCacheAllocator):
         self.max_num_seqs = max_num_seqs
         self.max_num_batched_tokens = max_num_batched_tokens
         self.waiting = deque()

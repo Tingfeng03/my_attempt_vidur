@@ -3,7 +3,7 @@
 import math
 
 from .event_queue import EventQueue
-from .kv_cache import KVCacheAllocator
+from .kv_cache import KVCacheAllocator, V1KVCacheAllocator
 from .metrics import WorkloadMetrics, calculate_metrics
 from .models import Batch, BatchRecord, Event, EventType, Request, RequestPhase, SchedulingDecision, V1Request, V1Batch
 from .predictor import RandomForestPredictor
@@ -17,7 +17,7 @@ class Simulator:
         generator: RequestGenerator,
         events: EventQueue,
         scheduler: ReplicaScheduler | V1Scheduler,
-        kv_cache: KVCacheAllocator,
+        kv_cache: KVCacheAllocator | V1KVCacheAllocator,
         predictor: RandomForestPredictor,
     ) -> None:
         if kv_cache.block_size != 16:

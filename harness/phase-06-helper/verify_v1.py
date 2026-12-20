@@ -11,7 +11,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(REPO_ROOT))
 
 from simulator.event_queue import EventQueue
-from simulator.kv_cache import KVCacheAllocator, V1KVCacheAllocator
+from simulator.kv_cache import V1KVCacheAllocator
 from simulator.models import EventType, V1Batch, V1Request
 from simulator.replica_scheduler import V1Scheduler
 from simulator.simulator import Simulator
@@ -47,7 +47,7 @@ class FixedDurationPredictor:
 
 def build_simulator(manifest: dict) -> Simulator:
     effective = manifest["effective"]
-    kv_cache = KVCacheAllocator(
+    kv_cache = V1KVCacheAllocator(
         total_blocks=effective["usable_kv_blocks"],
         block_size=effective["block_size"],
     )
@@ -67,12 +67,8 @@ def build_simulator(manifest: dict) -> Simulator:
 
 def snapshot(scheduler: V1Scheduler, reference_ids: list[str]) -> dict:
     cache = scheduler.kv_cache
-    blocks = {
-        request_id: (tokens + cache.block_size - 1) // cache.block_size
-        for request_id, tokens in cache.cached_tokens.items()
-    }
     return {
-        "free_blocks": cache.total_blocks - sum(blocks.values()),
+        "free_blocks": cache.num_free_blocks,
         "running": [reference_ids[r.request_id] for r in scheduler.running],
         "waiting": [reference_ids[r.request_id] for r in scheduler.waiting],
         "requests": {
@@ -80,7 +76,7 @@ def snapshot(scheduler: V1Scheduler, reference_ids: list[str]) -> dict:
                 "status": r.status.name,
                 "computed_tokens": r.num_computed_tokens,
                 "output_tokens": r.num_output_tokens,
-                "blocks": blocks.get(r.request_id, 0),
+                "blocks": len(cache.get_block_ids(r.request_id)),
             }
             for r in (*scheduler.running, *scheduler.waiting)
         },
@@ -98,6 +94,19 @@ def compare(expected: object, actual: object, path: str) -> None:
             raise ValueError(f"{path}.{key} mismatch\nExpected <missing>\nActual   {actual[key]!r}")
     elif type(expected) is not type(actual) or expected != actual:
         raise ValueError(f"{path} mismatch\nExpected {expected!r}\nActual   {actual!r}")
+
+
+def check_cache_drained(
+    cache: V1KVCacheAllocator, reference_ids: list[str], boundary: str
+) -> None:
+    for request_id, name in enumerate(reference_ids):
+        compare((), cache.get_block_ids(request_id), f"{boundary}.requests.{name}.block_ids")
+    compare(cache.total_blocks, cache.num_free_blocks, f"{boundary}.free_blocks")
+    free_ids = cache.get_free_block_ids()
+    expected_ids = set(range(cache.total_blocks))
+    compare(expected_ids, set(free_ids), f"{boundary}.free_block_ids")
+    for block_id in range(cache.total_blocks):
+        compare(0, cache.get_ref_count(block_id), f"{boundary}.ref_count[{block_id}]")
 
 
 def run_smoke() -> None:
@@ -182,7 +191,7 @@ def run_smoke() -> None:
     compare(None, simulator.active_batch, "Call 4 final.active_batch")
     compare(False, bool(simulator.events), "Call 4 final.pending_events")
     compare(False, scheduler.has_unfinished_requests(), "Call 4 final.unfinished_requests")
-    compare({}, simulator.kv_cache.cached_tokens, "Call 4 final.cached_tokens")
+    check_cache_drained(scheduler.kv_cache, reference_ids, "Call 4 final")
 
 
 def run_queue() -> None:
@@ -192,7 +201,7 @@ def run_queue() -> None:
         V1Request(1, 0.25, 8, 1),
         V1Request(2, 0.50, 8, 1),
     ]
-    cache = KVCacheAllocator(total_blocks=16, block_size=16)
+    cache = V1KVCacheAllocator(total_blocks=16, block_size=16)
     scheduler = V1Scheduler(max_num_seqs=1, max_num_batched_tokens=64, kv_cache=cache)
     generator = SimpleNamespace(generate=lambda: requests)
 
@@ -248,8 +257,7 @@ def run_queue() -> None:
     final = snapshot(scheduler, reference_ids)
     compare([], final["running"], "Queue final.running")
     compare([], final["waiting"], "Queue final.waiting")
-    compare(16, final["free_blocks"], "Queue final.free_blocks")
-    compare({}, cache.cached_tokens, "Queue final.cached_tokens")
+    check_cache_drained(cache, reference_ids, "Call 5 final")
     compare(None, simulator.active_batch, "Queue final.active_batch")
     compare(False, bool(simulator.events), "Queue final.pending_events")
     print("Queue check passed. Five FCFS batches completed and all 16 KV blocks recovered.")
