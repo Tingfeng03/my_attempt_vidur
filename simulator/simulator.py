@@ -69,7 +69,7 @@ class Simulator:
 
                 if (peak_KV_tokens_required > total_usable_capacity):
                     raise ValueError(
-                        f"Request {request.request_id}, required tokens exceed available capacity \n"
+                        f"Request {request.request_id}, required tokens exceed available capacity \n "
                         f"Required Tokens: {peak_KV_tokens_required} \n"
                         f"Available Capacity: {total_usable_capacity}"
                     )
