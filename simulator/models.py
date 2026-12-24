@@ -40,10 +40,15 @@ class V1Request:
     status: V1RequestPhase = V1RequestPhase.WAITING
     first_token_at: float | None = None
     completed_at: float | None = None
+    prompt_token_ids: tuple[int, ...] | None = None
 
     @property
     def num_new_tokens(self) -> int:
         return self.prompt_tokens + self.num_output_tokens - self.num_computed_tokens
+
+    def __post_init__(self):
+        if self.prompt_token_ids is not None and len(self.prompt_token_ids) != self.prompt_tokens:
+            raise ValueError("Number of prompt token id must equal to prompt token")
 
 @dataclass
 class Batch:
