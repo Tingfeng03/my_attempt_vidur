@@ -11,6 +11,7 @@ from .models import Request, V1Request
 class KVCacheBlock:
     block_id: int
     ref_count: int = 0
+    block_hash: bytes | None = None
 
     prev_free_block: "KVCacheBlock | None" = field(default=None, repr=False, compare=False)
     next_free_block: "KVCacheBlock | None" = field(default=None, repr=False, compare=False)
@@ -69,21 +70,35 @@ class BlockPool:
     def __init__(self, total_blocks: int) -> None:
         self._blocks: list[KVCacheBlock] = [KVCacheBlock(i, 0) for i in range(total_blocks)]
         self._free_blocks = FreeKVCacheBlockQueue(self._blocks)
+        self._cached_blocks: dict[bytes, dict[int, KVCacheBlock]] = {} # two request with same content may have the same hash
 
     @property
     def num_free_blocks(self) -> int:
         return self._free_blocks.num_free_blocks
-
+ 
     def allocate(self, num_blocks: int) -> list[int]:
         if (num_blocks > self.num_free_blocks):
             raise ValueError("Number of blocks exceeds capacity")
         block_list = []
-        for i in range(num_blocks):
+        for _ in range(num_blocks):
             block = self._free_blocks.popleft()
+            self._evict_cached_block(block)
             block.ref_count += 1
             block_list.append(block.block_id)
 
         return block_list
+
+    def _evict_cached_block(self, block: KVCacheBlock) -> None:
+        if block.block_hash is None:
+            return
+
+        block_dict = self._cached_blocks.get(block.block_hash, {})
+        del block_dict[block.block_id]
+
+        if not block_dict:
+            del self._cached_blocks[block.block_hash]
+
+        block.block_hash = None
 
     def release(self, block_ids: list[int]) -> None:
         # validate the entire release before modifying
@@ -112,6 +127,26 @@ class BlockPool:
 
         return tuple(free_block_ids)
 
+    def register_block(self, block_id: int, block_hash: bytes) -> None:
+        block = self._blocks[block_id]
+        if block.block_hash is not None and block.block_hash != block_hash: # defensive check
+            raise ValueError("Block already registered under different hash")
+        block.block_hash = block_hash
+        block_dict = self._cached_blocks.setdefault(block_hash, {})
+        block_dict[block_id] = block
+
+    def get_cached_block(self, block_hash: bytes) -> KVCacheBlock | None:
+        block_dict = self._cached_blocks.get(block_hash, {})
+        return next(iter(block_dict.values()), None)
+
+    def touch(self, block_ids: list[int]) -> None:
+        for block_id in block_ids:
+            block = self._blocks[block_id]
+
+            if block.ref_count == 0:
+                self._free_blocks.remove(block)
+
+            block.ref_count += 1
 
 class KVCacheAllocator:
     def __init__(self, total_blocks: int, block_size: int) -> None:
@@ -182,27 +217,57 @@ class V1KVCacheAllocator:
     def get_free_block_ids(self) -> tuple[int, ...]:
         return self._block_pool.get_free_block_ids()
 
-    def can_reserve(self, request: V1Request, scheduled_tokens: int) -> bool:
-        total_tokens = request.num_computed_tokens + scheduled_tokens
-        required_blocks = (total_tokens + self.block_size - 1) // self.block_size
-        owned_blocks = len(self._block_tables.get(request.request_id, ()))
+    def can_reserve(
+        self, 
+        request: V1Request, 
+        scheduled_tokens: int,
+        cached_block_ids: tuple[int, ...] = (),
+    ) -> bool:
+        # block in cached_block_ids with 0 ref_count (need to be reclaimed)
+        reclaimed_blocks = len([id for id in cached_block_ids if self.get_ref_count(id) == 0])
+        fresh_blocks = self._num_free_blocks(request, scheduled_tokens, len(cached_block_ids))
 
-        return required_blocks - owned_blocks <= self.num_free_blocks
+        return reclaimed_blocks + fresh_blocks <= self.num_free_blocks
 
-    def reserve(self, request: V1Request, scheduled_tokens: int) -> None:
-        if not self.can_reserve(request, scheduled_tokens):
+    def reserve(
+        self, 
+        request: V1Request, 
+        scheduled_tokens: int,
+        cached_block_ids: tuple[int, ...] = (),
+    ) -> None:
+        if not self.can_reserve(request, scheduled_tokens, cached_block_ids):
             raise ValueError("Insufficient KV-cache blocks")
 
-        total_tokens = request.num_computed_tokens + scheduled_tokens
-        required_blocks = (total_tokens + self.block_size - 1) // self.block_size
-        owned_blocks = len(self._block_tables.get(request.request_id, ()))
-        block_needed = required_blocks - owned_blocks
+        fresh_blocks = self._num_free_blocks(request, scheduled_tokens, len(cached_block_ids))
 
-        if (block_needed > 0):
-            new_block_list = self._block_pool.allocate(block_needed)
+        # acquire cached blocks
+        self._block_pool.touch(list(cached_block_ids))
+    
+        block_list = self._block_tables.setdefault(request.request_id, [])
+        block_list.extend(cached_block_ids)
 
-            block_list = self._block_tables.setdefault(request.request_id, [])
+        if (fresh_blocks > 0):
+            new_block_list = self._block_pool.allocate(fresh_blocks)
+
             block_list.extend(new_block_list)
+
+    def _num_free_blocks(
+        self, 
+        request: V1Request, 
+        scheduled_tokens: int,
+        num_cached_block_ids: int = 0, # the blocks are not part of num_computed_tokens yet    
+    ) -> int:
+        cached_tokens = num_cached_block_ids * self.block_size
+        # total tokens = sum of previously computed token, cached_tokens, newly scheduled tokens
+        total_tokens = request.num_computed_tokens + cached_tokens + scheduled_tokens
+        required_blocks = (total_tokens + self.block_size - 1) // self.block_size
+
+        owned_blocks = len(self._block_tables.get(request.request_id, ()))
+        # number of new block needed
+        fresh_blocks = required_blocks - owned_blocks - num_cached_block_ids
+
+        return fresh_blocks
+
 
     def release(self, request: V1Request) -> None:
         block_list = self._block_tables.pop(request.request_id, None)
@@ -211,3 +276,33 @@ class V1KVCacheAllocator:
             return
 
         self._block_pool.release(block_list)
+
+    def get_cached_prefix(self, block_hashes: list[bytes]) -> list[int]:
+        matched_id = []
+
+        for block_hash in block_hashes:
+            cached_block = self._block_pool.get_cached_block(block_hash)
+            if cached_block is None:
+                break
+
+            matched_id.append(cached_block.block_id)
+
+        return matched_id
+
+    def get_computed_blocks(self, request: V1Request) -> tuple[list[int], int]:
+        """Find cacheable prefix tokens"""
+        if request.prompt_token_ids is None:
+            raise ValueError("Invalid prompt token id")
+
+        # final-token rule: vllm must execute the final prompt tokens to 
+        # obtain logis for generating the first output token
+        max_cacheable_block = (request.prompt_tokens - 1) // self.block_size
+
+        block_hashes = compute_block_hashes(request.prompt_token_ids, self.block_size)
+
+        # limit hashes to max_cacheable_block        
+        matched_block_ids = self.get_cached_prefix(block_hashes[:max_cacheable_block])
+
+        reused_token_count = len(matched_block_ids) * self.block_size
+
+        return (matched_block_ids, reused_token_count)
