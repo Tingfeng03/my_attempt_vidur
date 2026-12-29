@@ -10,4 +10,10 @@ The [Phase 07 allocator](../../simulator/kv_cache.py) already stores one physica
 
 The [fixture generator](../../simulator/prefix_fixtures.py) assigns unique suffix markers in input order within one call. Generate the full group once before splitting into enqueue batches. Restarting the same seed per batch can introduce unintended matches. Reuse the resulting IDs across both APC settings and CPU and Modal runs. The [fixture tests](../../tests/test_prefix_fixtures.py) cover prompt-only overlap.
 
-The [hash helper](../../simulator/kv_cache.py) starts a new chain on every call. Supply the known sequence from token zero when extending a partial prompt block with emitted tokens. The [request model](../../simulator/models.py) currently tracks output counts only. Pending integration decisions are where to reject missing prompt IDs for APC-on requests and how to supply emitted IDs at the execution boundary. See [08.3](../build/phase-08-v1-automatic-prefix-caching.md).
+The [hash helper](../../simulator/kv_cache.py) starts a new chain on every call. Supply the known sequence from token zero when extending a partial prompt block with emitted tokens. The [request model](../../simulator/models.py) currently tracks output counts only. How to supply emitted IDs at the execution boundary remains open. See [08.3](../build/phase-08-v1-automatic-prefix-caching.md).
+
+## Waiting admission
+
+The [scheduler](../../simulator/replica_scheduler.py) calls [get_computed_blocks](../../simulator/kv_cache.py) during APC-enabled waiting admission. It raises ValueError for missing prompt IDs because equal lengths cannot establish shared content. Count-only controls explicitly disable APC in the [replay harness](../phase-06-helper/verify_v1.py).
+
+Reservation receives newly discovered hits before the scheduler credits them to request progress. This lets the allocator count free cached hits against capacity and leaves progress intact on rejection. For replay, computed_before includes reused tokens and the batch token count covers only new work. Use this boundary when identifying newly filled blocks in [08.6](../build/phase-08-v1-automatic-prefix-caching.md).
