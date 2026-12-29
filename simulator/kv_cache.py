@@ -148,6 +148,9 @@ class BlockPool:
 
             block.ref_count += 1
 
+    def get_block_hash(self, block_id: int) -> bytes:
+        return self._blocks[block_id].block_hash
+
 class KVCacheAllocator:
     def __init__(self, total_blocks: int, block_size: int) -> None:
         self.total_blocks = total_blocks
@@ -179,8 +182,9 @@ class KVCacheAllocator:
 def compute_block_hashes(
     token_ids: tuple[int, ...],
     block_size: int,
+    previous_hash: bytes | None = None,
 ) -> list[bytes]:
-    parent_hash = b""
+    parent_hash = previous_hash if previous_hash is not None else b""
     blocks = [
         token_ids[i : i + block_size] for i in range(0, len(token_ids), block_size) 
         if len(token_ids[i : i + block_size]) == block_size
@@ -306,3 +310,30 @@ class V1KVCacheAllocator:
         reused_token_count = len(matched_block_ids) * self.block_size
 
         return (matched_block_ids, reused_token_count)
+
+    def cache_full_blocks(
+        self, 
+        request: V1Request,
+        computed_before: int,
+        computed_after: int,
+    ) -> None:
+        """register the block into cache after a successful reserve"""
+        start_block = computed_before // self.block_size
+        end_block = computed_after // self.block_size
+
+        if start_block >= end_block:
+            return
+
+        token_ids = request.prompt_token_ids + tuple(request.output_token_ids)
+        completed_block_ids = [self.get_block_ids(request.request_id)[i] for i in range(start_block, end_block)]
+        completed_token_ids = [token_ids[i] for i in range(start_block * self.block_size, end_block * self.block_size)]
+
+        previous_hash = None
+        if start_block > 0:
+            previous_id = self.get_block_ids(request.request_id)[start_block - 1]
+            previous_hash = self._block_pool.get_block_hash(previous_id)
+
+        block_hashes = compute_block_hashes(tuple(completed_token_ids), self.block_size, previous_hash)
+
+        for block_id, block_hash in zip(completed_block_ids, block_hashes):
+            self._block_pool.register_block(block_id, block_hash)

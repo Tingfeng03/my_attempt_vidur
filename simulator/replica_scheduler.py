@@ -125,12 +125,13 @@ class VLLMReplicaScheduler(ReplicaScheduler):
 
 
 class V1Scheduler:
-    def __init__(self, max_num_seqs: int, max_num_batched_tokens: int, kv_cache: V1KVCacheAllocator):
+    def __init__(self, max_num_seqs: int, max_num_batched_tokens: int, kv_cache: V1KVCacheAllocator, enable_prefix_caching: bool = True):
         self.max_num_seqs = max_num_seqs
         self.max_num_batched_tokens = max_num_batched_tokens
         self.waiting = deque()
         self.running = []
         self.kv_cache = kv_cache
+        self.enable_prefix_caching = enable_prefix_caching
 
     def add_request(self, request: V1Request):
         self.waiting.append(request)
@@ -146,14 +147,22 @@ class V1Scheduler:
         computed_before = []
         output_before = []
 
-        def assign(request: V1Request, num_tokens: int) -> None:
+        def assign(
+            request: V1Request, 
+            num_tokens: int, 
+            cached_block_ids: tuple[int, ...] = (),
+            reused_tokens: int = 0,
+        ) -> None:
             nonlocal remaining_budget
-            self.kv_cache.reserve(request, num_tokens)
+            self.kv_cache.reserve(request, num_tokens, cached_block_ids)
+            request.num_computed_tokens += reused_tokens  # reused tokens are not part of newly computed tokens
             selected_requests.append(request)
             scheduled_tokens.append(num_tokens)
             computed_before.append(request.num_computed_tokens)
             output_before.append(request.num_output_tokens)
             request.num_computed_tokens += num_tokens
+            if self.enable_prefix_caching: # register the block into cache
+                self.kv_cache.cache_full_blocks(request, computed_before[-1], request.num_computed_tokens)
             remaining_budget -= num_tokens
 
         preempt_any = False
@@ -162,9 +171,9 @@ class V1Scheduler:
                 break
 
             num_tokens = min(request.num_new_tokens, remaining_budget)
-            if num_tokens > 0:
-                # retry allocation 
+            if num_tokens > 0:                
                 preempt_current = False
+                # retry allocation
                 while not (self.kv_cache.can_reserve(request, num_tokens)):
                     victim_request = self.running.pop()
                     self._preempt(victim_request)
@@ -182,12 +191,19 @@ class V1Scheduler:
             and remaining_budget > 0 
             and len(self.running) < self.max_num_seqs
         ):
+            cached_block_ids = []
+            reused_tokens = 0
             request = self.waiting[0]
-            num_tokens = min(request.num_new_tokens, remaining_budget)
-            if num_tokens <= 0 or not self.kv_cache.can_reserve(request, num_tokens):
+
+            if self.enable_prefix_caching:
+                cached_block_ids, reused_tokens = self.kv_cache.get_computed_blocks(request)
+
+            remaining_work = request.num_new_tokens - reused_tokens
+            num_tokens = min(remaining_work, remaining_budget)
+            if num_tokens <= 0 or not self.kv_cache.can_reserve(request, num_tokens, tuple(cached_block_ids)):
                 break
 
-            assign(request, num_tokens)
+            assign(request, num_tokens, cached_block_ids, reused_tokens)
             self.waiting.popleft()
             self.running.append(request)
             request.status = V1RequestPhase.RUNNING
@@ -201,13 +217,28 @@ class V1Scheduler:
             output_before=tuple(output_before),
         )
 
-    def on_batch_end(self, batch: V1Batch) -> list[V1Request]:
+    def on_batch_end(self, batch: V1Batch, request_to_output_tokens: dict[int, int] | None = None) -> list[V1Request]:
         completed_requests = []
+
+        if self.enable_prefix_caching:
+            for request, output_before in zip(batch.requests, batch.output_before, strict=True):
+                will_emit = request.num_computed_tokens == (request.prompt_tokens + output_before)
+                if will_emit and (
+                    request_to_output_tokens is None
+                    or request.request_id not in request_to_output_tokens
+                ):
+                    raise ValueError(f"Missing output token ID for request {request.request_id}")
 
         for request, output_before in zip(batch.requests, batch.output_before, strict=True):
             # decode tokens
             if request.num_computed_tokens == request.prompt_tokens +  output_before: 
                 request.num_output_tokens += 1
+                if (
+                    request_to_output_tokens is not None 
+                    and request.request_id in request_to_output_tokens
+                    and len(request.output_token_ids) == output_before # important because output_token_ids is optional
+                ):
+                    request.output_token_ids.append(request_to_output_tokens[request.request_id])
 
             # check if the request has completed
             if request.num_output_tokens == request.output_tokens:

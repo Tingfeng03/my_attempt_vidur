@@ -1,6 +1,6 @@
 """Data shared by the simulator components."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum, auto
 
 
@@ -41,6 +41,7 @@ class V1Request:
     first_token_at: float | None = None
     completed_at: float | None = None
     prompt_token_ids: tuple[int, ...] | None = None
+    output_token_ids: list[int] = field(default_factory=list)
 
     @property
     def num_new_tokens(self) -> int:
@@ -49,6 +50,7 @@ class V1Request:
     def __post_init__(self):
         if self.prompt_token_ids is not None and len(self.prompt_token_ids) != self.prompt_tokens:
             raise ValueError("Number of prompt token id must equal to prompt token")
+        
 
 @dataclass
 class Batch:
