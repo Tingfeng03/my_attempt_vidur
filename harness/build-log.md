@@ -16,6 +16,7 @@ and unresolved context belong in the linked phase context.
 | [05: Capture a pinned V1 FCFS reference](build/phase-05-v1-fcfs-reference.md) | Complete | `feat/v1-baseline` | 2026-12-07 | 2026-12-17 | [Manifest](../.venv/phase-05-modal/fcfs-smoke/manifest.json), [decision trace](../.venv/phase-05-modal/fcfs-smoke/decisions.jsonl), and closeout entry below | None observed. |
 | [06: Replay V1 FCFS scheduling on CPU](build/phase-06-v1-fcfs-replay.md) | Complete | `feat/v1-baseline` | 2026-12-17 | 2026-12-19 | [Verification harness](phase-06-helper/verify_v1.py) and closeout entry below | None within Phase 06. |
 | [07: V1 physical KV-cache management and preemption](build/phase-07-v1-kv-cache-and-preemption.md) | Complete | `feat/v1-baseline` | 2026-12-20 | 2026-12-20 | [Replay harness](phase-06-helper/verify_v1.py) and technical closeout below | None within Phase 07. |
+| [08: V1 automatic prefix caching](build/phase-08-v1-automatic-prefix-caching.md) | Complete | `feat/v1-baseline` | 2026-12-21 | 2026-12-30 | [Paired replay](phase-08-helper/replay_v1.py) and technical closeout below | None within Phase 08. |
 
 ## Activity
 
@@ -435,5 +436,40 @@ git diff --check
 .\.venv\Scripts\python.exe -B harness/phase-02-helper/verify_phase_02_workload.py
 .\.venv\Scripts\python.exe -B harness/phase-03-helper/verify_phase_03.py
 .\.venv\Scripts\python.exe -B harness/phase-04-helper/refine_timing.py score --csv data/workloads/phase-04-held-out-406.csv --capture artifacts/phase-04/held-out-406 --candidate artifacts/phase-04/frozen-406.json --report .venv/phase07-closeout-legacy-406.json
+git diff --check
+```
+
+## 2026-12-30 13:00 MYT (UTC+08:00) — Phase 08: Technical closeout
+
+- **Status:** `In progress` → `Complete`. First Phase 08 entry. The user authorized implementation on 2026-12-21 and approved recording closeout on 2026-12-30.
+- **Branch:** `feat/v1-baseline`, observed with `git status --short --branch`.
+- **Authorized scope:** [Phase 08 build](build/phase-08-v1-automatic-prefix-caching.md). V1 automatic prefix caching (APC), shared block ownership, eviction and paired reference replay.
+- **Changes:** Added a linked free queue, a physical block pool, chained full-block hashes, shared admission and generated-token tracking. Added the [collector](phase-08-helper/capture_v1.py) and [CPU replay](phase-08-helper/replay_v1.py) for paired APC-on and APC-off workloads.
+- **Red:** With 16-token blocks, focused scheduler runs using 15 prompt tokens and two outputs or 16 prompt tokens and 17 outputs raised `IndexError` when registration indexed past the prompt. Passing only request 0's ID to a batch with two emitting requests advanced both counts and left request 1 without its ID. The next scheduling call failed.
+- **Green:** Repeating the two decode runs with supplied IDs yielded 16 and 32 reusable tokens. The focused prefix suite below passed all nine tests, including atomic rejection and retry, partial prefill, same-call sharing and eviction. The 63-, 64- and 65-token prompts reused 48, 48 and 64 tokens respectively.
+- **Refactor:** Both APC modes use the same physical pool. Registration extends the preceding block hash. The scheduler validates all required IDs before mutating output histories. Repeated the unit suite and five earlier V1 controls.
+- **Verification:** The commands below matched 14 APC-on and 16 APC-off prefix calls and six sharing calls per mode. Replay compared state before scheduling, after scheduling and after execution. Smoke matched four calls, queue passed five batches, blocks recovered 7,521 blocks, pressure matched five calls and development matched 1,156 calls with 1,000 completions and 7,499 blocks recovered. All 62 unit tests passed. Phase 02 completed 1,000 requests. Phase 03 matched 14 pressure and 1,222 development calls and recovered all 7,414 blocks in its predictor run. All three seed-406 runs passed. Parsed [fresh](../.venv/phase08-closeout-legacy-406.json) and [accepted](../artifacts/phase-04/report-406.json) reports were equal after removing only each pair's `wall_seconds`. The whitespace check passed.
+- **Review:** The [diagnostic test](../tests/test_phase_08_capture.py) changed a captured computed count from one to two and verified the first mismatch identified call 1, the after-schedule boundary, request, field and both values. The user approved technical closeout.
+- **Operational evidence:** Initial Modal connection attempts failed. Retrying with network access completed both [prefix](https://modal.com/apps/brendansong04/main/ap-C8cjmZYFhifJtawjYJnIqg) and [sharing](https://modal.com/apps/brendansong04/main/ap-hZ4LxNNbeLrVtutmlC43H4) runs on the pinned A100-SXM4-80GB. Both exited 0 with an NCCL shutdown warning. A separate event-loop check used each trace's enqueue call minus one as arrival time, one-second batches and captured output IDs at emission. All four runs matched selections, first emission and completion calls, drained events and queues, cleared request tables and restored capacity.
+- **Limitations:** Captures are workspace-local and require restoration or regeneration in fresh directories. Replay derives reference counts from ownership and supplies captured output IDs. Fixed-duration checks establish scheduling and cache behavior only. Shared-prefix preemption and 1,000-request APC validation belong to Phase 09.
+- **Blockers:** None within Phase 08.
+- **Next action:** Phase 09 requires separate user approval.
+- **Evidence references:** [Phase context](context/phase-08-v1-automatic-prefix-caching-context.md), [prefix tests](../tests/test_v1_prefix_caching.py), [prefix on](../.venv/phase-08-modal/prefix/apc-on/decisions.jsonl), [prefix off](../.venv/phase-08-modal/prefix/apc-off/decisions.jsonl), [sharing on](../.venv/phase-08-modal/sharing/apc-on/decisions.jsonl), [sharing off](../.venv/phase-08-modal/sharing/apc-off/decisions.jsonl). Each trace has a sibling `manifest.json`.
+
+```powershell
+.\.venv\Scripts\python.exe -X utf8 -B -m modal run harness/phase-08-helper/capture_v1.py --scenario prefix --output-dir .venv/phase-08-modal/prefix
+.\.venv\Scripts\python.exe -X utf8 -B -m modal run harness/phase-08-helper/capture_v1.py --scenario sharing --output-dir .venv/phase-08-modal/sharing
+.\.venv\Scripts\python.exe -B -m unittest discover -s tests -p test_v1_prefix_caching.py -v
+.\.venv\Scripts\python.exe -B harness/phase-06-helper/verify_v1.py --check prefix
+.\.venv\Scripts\python.exe -B harness/phase-06-helper/verify_v1.py --check sharing
+.\.venv\Scripts\python.exe -B harness/phase-06-helper/verify_v1.py --check smoke
+.\.venv\Scripts\python.exe -B harness/phase-06-helper/verify_v1.py --check queue
+.\.venv\Scripts\python.exe -B harness/phase-06-helper/verify_v1.py --check blocks
+.\.venv\Scripts\python.exe -B harness/phase-06-helper/verify_v1.py --check pressure
+.\.venv\Scripts\python.exe -B harness/phase-06-helper/verify_v1.py --check development
+.\.venv\Scripts\python.exe -B -m unittest discover -s tests
+.\.venv\Scripts\python.exe -B harness/phase-02-helper/verify_phase_02_workload.py
+.\.venv\Scripts\python.exe -B harness/phase-03-helper/verify_phase_03.py
+.\.venv\Scripts\python.exe -B harness/phase-04-helper/refine_timing.py score --csv data/workloads/phase-04-held-out-406.csv --capture artifacts/phase-04/held-out-406 --candidate artifacts/phase-04/frozen-406.json --report .venv/phase08-closeout-legacy-406.json
 git diff --check
 ```

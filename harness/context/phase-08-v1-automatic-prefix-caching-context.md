@@ -10,7 +10,9 @@ The [Phase 07 allocator](../../simulator/kv_cache.py) already stores one physica
 
 The [fixture generator](../../simulator/prefix_fixtures.py) assigns unique suffix markers in input order within one call. Generate the full group once before splitting into enqueue batches. Restarting the same seed per batch can introduce unintended matches. Reuse the resulting IDs across both APC settings and CPU and Modal runs. The [fixture tests](../../tests/test_prefix_fixtures.py) cover prompt-only overlap.
 
-The [hash helper](../../simulator/kv_cache.py) starts a new chain on every call. Supply the known sequence from token zero when extending a partial prompt block with emitted tokens. The [request model](../../simulator/models.py) currently tracks output counts only. How to supply emitted IDs at the execution boundary remains open. See [08.3](../build/phase-08-v1-automatic-prefix-caching.md).
+The [simulator](../../simulator/simulator.py) obtains each APC output ID at batch completion using the request ID and zero-based output index. The [scheduler](../../simulator/replica_scheduler.py) validates all emitting requests before updating any output history. Partial prefill needs no ID. Preserve emitted IDs across preemption because recomputation can span generated tokens. A later scheduling step processes the emitted token. Only then can it complete a cacheable block. The [allocator](../../simulator/kv_cache.py) extends the chain using the preceding physical block's hash and the newly completed logical blocks.
+
+The [collector](../phase-08-helper/capture_v1.py) records cumulative output changes as per-step IDs. The [replay](../phase-08-helper/replay_v1.py) supplies those IDs at completion, so it checks emission timing and storage using reference token content. It maps physical IDs by initial free-queue position after warm-up and derives reference ownership from the captured request tables. Phase 09 will need to revisit prompt-only admission lookup when a preempted request already has generated tokens. The Phase 08 sharing workload deliberately drains each enqueue group before starting the next one.
 
 ## Waiting admission
 
