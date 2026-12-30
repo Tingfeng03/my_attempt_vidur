@@ -64,6 +64,7 @@ def build_simulator(manifest: dict) -> Simulator:
         max_num_seqs=effective["max_num_seqs"],
         max_num_batched_tokens=effective["max_num_batched_tokens"],
         kv_cache=kv_cache,
+        enable_prefix_caching=False
     )
     return Simulator(
         generator=None,
@@ -318,7 +319,7 @@ def run_queue() -> None:
         V1Request(2, 0.50, 8, 1),
     ]
     cache = V1KVCacheAllocator(total_blocks=16, block_size=16)
-    scheduler = V1Scheduler(max_num_seqs=1, max_num_batched_tokens=64, kv_cache=cache)
+    scheduler = V1Scheduler(max_num_seqs=1, max_num_batched_tokens=64, kv_cache=cache, enable_prefix_caching=False)
     generator = SimpleNamespace(generate=lambda: requests)
 
     # Each row describes the state after scheduling and before execution.
@@ -435,6 +436,18 @@ def run_blocks() -> None:
     print(f"Blocks check passed. Growth, rejection and release verified. All {total_blocks} blocks free.")
 
 
+def run_phase_08(scenario: str, capture_dir: Path | None) -> None:
+    helper = REPO_ROOT / "harness" / "phase-08-helper"
+    sys.path.insert(0, str(helper))
+    try:
+        from replay_v1 import verify_pair
+
+        verify_pair(capture_dir or REPO_ROOT / ".venv" / "phase-08-modal" / scenario,
+                    scenario, compare)
+    finally:
+        sys.path.remove(str(helper))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     checks = {
@@ -444,11 +457,17 @@ def main() -> int:
         "pressure": run_pressure,
         "development": run_development,
     }
-    parser.add_argument("--check", choices=checks, required=True)
+    parser.add_argument("--check", choices=(*checks, "prefix", "sharing"), required=True)
+    parser.add_argument("--capture-dir", type=Path, help="Paired capture root for prefix or sharing")
     args = parser.parse_args()
+    if args.capture_dir is not None and args.check in checks:
+        parser.error("--capture-dir applies only to prefix and sharing")
     try:
-        checks[args.check]()
-    except (ValueError, FileNotFoundError, RuntimeError) as error:
+        if args.check in checks:
+            checks[args.check]()
+        else:
+            run_phase_08(args.check, args.capture_dir)
+    except (ValueError, FileNotFoundError, RuntimeError, KeyError) as error:
         print(error, file=sys.stderr)
         return 1
     return 0
