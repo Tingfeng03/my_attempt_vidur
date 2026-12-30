@@ -2,6 +2,8 @@
 
 import math
 
+from collections.abc import Callable
+
 from .event_queue import EventQueue
 from .kv_cache import KVCacheAllocator, V1KVCacheAllocator
 from .metrics import WorkloadMetrics, calculate_metrics
@@ -19,6 +21,7 @@ class Simulator:
         scheduler: ReplicaScheduler | V1Scheduler,
         kv_cache: KVCacheAllocator | V1KVCacheAllocator,
         predictor: RandomForestPredictor,
+        output_token_provider: Callable[[int, int], int] | None = None
     ) -> None:
         if kv_cache.block_size != 16:
             raise ValueError("This predictor requires a KV-cache block size of 16")
@@ -27,6 +30,7 @@ class Simulator:
         self.scheduler = scheduler
         self.kv_cache = kv_cache
         self.predictor = predictor
+        self.output_token_provider = output_token_provider
         self.now = 0.0
         self.waiting: list[Request] = []
         self.active_batch: Batch | V1Batch | None = None
@@ -135,7 +139,19 @@ class Simulator:
         self.active_batch = None
 
     def _complete_v1_batch(self, batch: V1Batch) -> None:
-        completed_requests = self.scheduler.on_batch_end(batch)
+        # construct request to output tokens mapping
+        request_to_output_tokens = {}
+        if self.scheduler.enable_prefix_caching:
+            for request, output_before in zip(batch.requests, batch.output_before, strict=True):
+                will_emit = request.num_computed_tokens == (request.prompt_tokens + output_before)
+                if will_emit:
+                    if self.output_token_provider is None:
+                        raise ValueError("Output token provider is missing")
+                    else:
+                        token_id = self.output_token_provider(request.request_id, output_before)
+                        request_to_output_tokens[request.request_id] = token_id
+
+        completed_requests = self.scheduler.on_batch_end(batch, request_to_output_tokens)
 
         # record first token timing
         for request in batch.requests:
