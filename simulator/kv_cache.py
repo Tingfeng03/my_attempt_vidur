@@ -298,11 +298,10 @@ class V1KVCacheAllocator:
         if request.prompt_token_ids is None:
             raise ValueError("Invalid prompt token id")
 
-        # final-token rule: vllm must execute the final prompt tokens to 
-        # obtain logis for generating the first output token
-        max_cacheable_block = (request.prompt_tokens - 1) // self.block_size
-
-        block_hashes = compute_block_hashes(request.prompt_token_ids, self.block_size)
+        # In vllm, the final known token needs computation to produce the next logits.
+        token_ids = request.prompt_token_ids + tuple(request.output_token_ids)
+        max_cacheable_block = (len(token_ids) - 1) // self.block_size
+        block_hashes = compute_block_hashes(token_ids, self.block_size)
 
         # limit hashes to max_cacheable_block        
         matched_block_ids = self.get_cached_prefix(block_hashes[:max_cacheable_block])
