@@ -246,7 +246,7 @@ def capture_trace(engine, scheduler, workload, *, enqueue_groups=None, include_f
     return initial, records
 
 
-def run_reference(scenario, workload, enqueue_groups, prefix_caching, pressure=None):
+def run_reference(scenario, workload, enqueue_groups, prefix_caching, fixture=None):
     import torch
     import transformers
     import vllm
@@ -270,12 +270,14 @@ def run_reference(scenario, workload, enqueue_groups, prefix_caching, pressure=N
         enable_prefix_caching=prefix_caching, enable_chunked_prefill=True,
         async_scheduling=False, enforce_eager=True, disable_log_stats=True,
     )
-    if pressure is not None:
-        usable_blocks = pressure["capacity"]
-        options.update(num_gpu_blocks_override=usable_blocks + 1,
-                       max_num_batched_tokens=pressure["budget"],
-                       max_num_seqs=pressure["slots"],
-                       max_model_len=pressure["max_model_len"])
+    if fixture is not None:
+        usable_blocks = fixture["capacity"]
+        if usable_blocks is None:
+            del options["num_gpu_blocks_override"]
+        else:
+            options["num_gpu_blocks_override"] = usable_blocks + 1
+        options.update(max_num_batched_tokens=fixture["budget"], max_num_seqs=fixture["slots"],
+                       max_model_len=fixture["max_model_len"])
     engine = LLMEngine.from_engine_args(EngineArgs(
         model=MODEL, revision=MODEL_REVISION, tokenizer_revision=MODEL_REVISION, **options,
     ))
@@ -293,9 +295,11 @@ def run_reference(scenario, workload, enqueue_groups, prefix_caching, pressure=N
         raise RuntimeError("Failed to reset the prefix cache after warm-up")
     initial, records = capture_trace(
         engine, scheduler, workload, enqueue_groups=enqueue_groups, include_free_order=True,
-        arrivals_by_call=None if pressure is None else pressure["arrivals"],
-        observe_transitions=pressure is not None,
+        arrivals_by_call=None if fixture is None else fixture["arrivals"],
+        observe_transitions=fixture is not None,
     )
+    if usable_blocks is None:
+        usable_blocks = config.cache_config.num_gpu_blocks - 1
     if initial["free_blocks"] != usable_blocks or initial["requests"] or engine.has_unfinished_requests():
         raise RuntimeError("Unexpected reference capacity or unfinished requests")
     manifest = dict(
@@ -317,9 +321,9 @@ def run_reference(scenario, workload, enqueue_groups, prefix_caching, pressure=N
                        speculative_decoding=config.speculative_config is not None,
                        async_scheduling=config.scheduler_config.async_scheduling),
     )
-    if pressure is not None:
-        manifest["seed"] = pressure["seed"]
-        manifest["fixture"] = pressure
+    if fixture is not None:
+        manifest["seed"] = fixture["seed"]
+        manifest["fixture"] = fixture
         manifest["actual_enqueue_groups"] = [record["arrivals"] for record in records]
     return gzip.compress(json.dumps(dict(manifest=manifest, records=records)).encode("utf-8"))
 

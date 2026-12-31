@@ -457,25 +457,31 @@ def main() -> int:
         "pressure": run_pressure,
         "development": run_development,
     }
-    parser.add_argument("--check", choices=(*checks, "prefix", "sharing", "prefix-pressure"), required=True)
+    phase_09 = {
+        "prefix-pressure": ("shared-release", "surviving-hits", "generated-hits", "evicted-hits", "repeated"),
+        "prefix-development": ("unrelated", "shared-system", "long-prefix"),
+    }
+    parser.add_argument("--check", choices=(*checks, "prefix", "sharing", *phase_09), required=True)
     parser.add_argument("--capture-dir", type=Path, help="Override the capture root")
-    parser.add_argument("--fixture", choices=("shared-release", "surviving-hits", "generated-hits",
-                                              "evicted-hits", "repeated"))
+    parser.add_argument("--fixture", choices=tuple(name for names in phase_09.values() for name in names))
     args = parser.parse_args()
     if args.capture_dir is not None and args.check in checks:
-        parser.error("--capture-dir applies to prefix, sharing and prefix-pressure")
-    if args.fixture and args.check != "prefix-pressure":
-        parser.error("--fixture applies only to prefix-pressure")
+        parser.error("--capture-dir applies to prefix, sharing and Phase 09 checks")
+    if args.fixture and args.fixture not in phase_09.get(args.check, ()):
+        parser.error(f"--fixture {args.fixture} cannot be used with {args.check}")
     try:
         if args.check in checks:
             checks[args.check]()
-        elif args.check == "prefix-pressure":
+        elif args.check in phase_09:
             sys.path[:0] = [str(REPO_ROOT / "harness" / f"phase-{phase}-helper") for phase in ("08", "09")]
             try:
-                from verify_pressure import verify_pressure
+                if args.check == "prefix-pressure":
+                    from verify_pressure import verify_pressure as verify
+                else:
+                    from verify_development import verify_development as verify
 
-                verify_pressure(args.capture_dir or REPO_ROOT / ".venv" / "phase-09-modal" / args.check,
-                                args.fixture, compare)
+                verify(args.capture_dir or REPO_ROOT / ".venv" / "phase-09-modal" / args.check,
+                       args.fixture, compare)
             finally:
                 del sys.path[:2]
         else:

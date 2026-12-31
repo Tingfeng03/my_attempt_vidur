@@ -1,4 +1,4 @@
-"""Capture Phase 09 pressure fixtures using the pinned Phase 08 environment."""
+"""Capture Phase 09 fixtures using the pinned Phase 08 environment."""
 
 import gzip
 import json
@@ -9,7 +9,7 @@ import sys
 import modal
 
 REMOTE_REFERENCE = "/root/phase08_capture.py"
-app = modal.App("phase-09-vllm-v1-prefix-pressure")
+app = modal.App("phase-09-vllm-v1-prefix-caching")
 image = None
 if modal.is_local():
     ROOT = Path(__file__).resolve().parents[2]
@@ -25,18 +25,29 @@ def capture_on_gpu(name, workload, options):
 
 
 @app.local_entrypoint()
-def capture_pressure(output_dir: str, scenario: str = "prefix-pressure", fixture: str = ""):
+def capture(output_dir: str, scenario: str = "prefix-pressure", fixture: str = ""):
     sys.path[:0] = [str(ROOT), str(Path(__file__).resolve().parent)]
-    from pressure_fixtures import FIXTURES, fixture as build_fixture
+    if scenario == "prefix-pressure":
+        from pressure_fixtures import FIXTURES, fixture as build_fixture
 
-    if scenario != "prefix-pressure" or (fixture and fixture not in FIXTURES):
+        targets = FIXTURES
+    elif scenario == "prefix-development":
+        from development_fixtures import SCENARIOS, development_fixture
+
+        targets = SCENARIOS
+    else:
+        raise ValueError(f"Unsupported scenario: {scenario}")
+    if fixture and fixture not in targets:
         raise ValueError(f"Unsupported scenario or fixture: {scenario}/{fixture}")
     root = Path(output_dir)
-    targets = [fixture] if fixture else list(FIXTURES)
+    targets = [fixture] if fixture else targets
     if any((root / name).exists() for name in targets):
         raise FileExistsError(f"Use fresh fixture directories under {root}")
     for name in targets:
-        workload, options = build_fixture(name)
+        if scenario == "prefix-pressure":
+            workload, options = build_fixture(name)
+        else:
+            workload, options, _ = development_fixture(name)
         payload = json.loads(gzip.decompress(
             capture_on_gpu.remote(name, workload, options)
         ))
@@ -45,6 +56,7 @@ def capture_pressure(output_dir: str, scenario: str = "prefix-pressure", fixture
         target.mkdir(parents=True, exist_ok=False)
         (target / "manifest.json").write_text(
             json.dumps(payload["manifest"], indent=2) + "\n", encoding="utf-8")
-        (target / "decisions.jsonl").write_text(
-            "".join(json.dumps(record) + "\n" for record in payload["records"]), encoding="utf-8")
+        with (target / "decisions.jsonl").open("w", encoding="utf-8") as stream:
+            for record in payload["records"]:
+                stream.write(json.dumps(record) + "\n")
         print(f"Wrote {len(payload['records'])} reference calls to {target}")

@@ -117,15 +117,19 @@ def coverage(name, records, requests, compare):
 
 
 def replay(name, manifest, records, workload, options, compare):
-    scheduler = make_scheduler(options)
-    cache = scheduler.kv_cache
-    requests = make_requests(workload)
-    names = list(requests)
     for step, record in enumerate(records, 1):
         compare(step, record["step"], f"{name} call {step} step")
         compare(arrivals_at(name, step), record["arrivals"], f"{name} call {step} arrivals")
-    witnesses = coverage(name, records, requests, compare)
+    witnesses = coverage(name, records, make_requests(workload), compare)
+    calls = replay_calls(name, manifest, records, workload, options, compare)
+    print(f"{name} matched {calls} calls. Coverage witnesses {witnesses}")
 
+
+def replay_calls(name, manifest, records, workload, options, compare):
+    scheduler = make_scheduler(options)
+    cache = scheduler.kv_cache
+    requests = make_requests(workload)
+    names = {request.request_id: name for name, request in requests.items()}
     reference_ids = {block: i for i, block in enumerate(manifest["initial"]["free_order"])}
     cpu_ids = {i: i for i in range(cache.total_blocks)}
     observed = observe_transitions(scheduler, names)
@@ -141,7 +145,8 @@ def replay(name, manifest, records, workload, options, compare):
 
     check_state(manifest["initial"], f"{name} initial")
     finished = Counter()
-    for record in records:
+    calls = 0
+    for calls, record in enumerate(records, 1):
         boundary = f"{name} call {record['step']}"
         for request in record["arrivals"]:
             scheduler.add_request(requests[request])
@@ -191,7 +196,7 @@ def replay(name, manifest, records, workload, options, compare):
     compare({n: r.output_tokens for n, r in requests.items()},
             {n: len(r.output_token_ids) for n, r in requests.items()}, f"{name} final outputs")
     check_drained(scheduler, requests, compare, name)
-    print(f"{name} matched {len(records)} calls. Coverage witnesses {witnesses}")
+    return calls
 
 
 def check_drained(scheduler, requests, compare, label):
