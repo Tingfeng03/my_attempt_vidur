@@ -460,6 +460,7 @@ def main() -> int:
     phase_09 = {
         "prefix-pressure": ("shared-release", "surviving-hits", "generated-hits", "evicted-hits", "repeated"),
         "prefix-development": ("unrelated", "shared-system", "long-prefix"),
+        "prefix-stress": (),
     }
     parser.add_argument("--check", choices=(*checks, "prefix", "sharing", *phase_09), required=True)
     parser.add_argument("--capture-dir", type=Path, help="Override the capture root")
@@ -477,8 +478,10 @@ def main() -> int:
             try:
                 if args.check == "prefix-pressure":
                     from verify_pressure import verify_pressure as verify
-                else:
+                elif args.check == "prefix-development":
                     from verify_development import verify_development as verify
+                else:
+                    from verify_stress import verify_stress as verify
 
                 verify(args.capture_dir or REPO_ROOT / ".venv" / "phase-09-modal" / args.check,
                        args.fixture, compare)

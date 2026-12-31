@@ -125,6 +125,12 @@ def replay(name, manifest, records, workload, options, compare):
     print(f"{name} matched {calls} calls. Coverage witnesses {witnesses}")
 
 
+def check_progress(record, complete, boundary, compare):
+    compare(False, complete, f"{boundary} before_schedule.workload_already_complete")
+    compare(True, any(record.get(field) for field in ("selected", "releases", "emitted", "completed")),
+            f"{boundary} after_step.made_progress")
+
+
 def replay_calls(name, manifest, records, workload, options, compare):
     scheduler = make_scheduler(options)
     cache = scheduler.kv_cache
@@ -135,9 +141,24 @@ def replay_calls(name, manifest, records, workload, options, compare):
     observed = observe_transitions(scheduler, names)
     output_history = {request: [] for request in requests}
 
+    def normalize(block, field):
+        if block not in reference_ids:
+            raise ValueError(f"{field} mismatch\nExpected a physical ID from the initial pool\nActual   {block!r}")
+        return reference_ids[block]
+
     def check_state(expected, boundary):
         actual = canonical_state(cpu_state(scheduler, names), cpu_ids)
-        compare(canonical_state(expected, reference_ids), actual, boundary)
+        try:
+            reference_state = canonical_state(expected, reference_ids)
+        except KeyError as error:
+            block = error.args[0]
+            if block in expected["free_order"]:
+                normalize(block, f"{boundary}.free_order")
+            for request, state in expected["requests"].items():
+                if any(block in group for group in state["block_ids"]):
+                    normalize(block, f"{boundary}.requests.{request}.block_ids")
+            raise
+        compare(reference_state, actual, boundary)
         compare(actual["references"], {i: cache.get_ref_count(i) for i in cpu_ids if cache.get_ref_count(i)},
                 f"{boundary}.physical_references")
         for name, request in requests.items():
@@ -148,6 +169,7 @@ def replay_calls(name, manifest, records, workload, options, compare):
     calls = 0
     for calls, record in enumerate(records, 1):
         boundary = f"{name} call {record['step']}"
+        check_progress(record, len(finished) == len(requests), boundary, compare)
         for request in record["arrivals"]:
             scheduler.add_request(requests[request])
         check_state(record["before_schedule"], f"{boundary} before_schedule")
@@ -162,23 +184,34 @@ def replay_calls(name, manifest, records, workload, options, compare):
                 for request, scheduled in record["selected"]
             )
             compare(expected_prior, batch.computed_before, f"{boundary} after_schedule.computed_before")
-        compare([reference_ids[i] for i in record["evictions"]], observed["evictions"],
+        compare([normalize(i, f"{boundary} after_schedule.evictions") for i in record["evictions"]],
+                observed["evictions"],
                 f"{boundary} after_schedule.evictions")
+        release_boundary = f"{boundary} after_schedule.releases"
         expected_releases = [
-            {**release, "blocks": [reference_ids[i] for i in release["blocks"]],
-             "free_order": [reference_ids[i] for i in release["free_order"]],
+            {**release, "blocks": [normalize(i, f"{release_boundary}.blocks") for i in release["blocks"]],
+             "free_order": [normalize(i, f"{release_boundary}.free_order") for i in release["free_order"]],
              "survivor_tables": {
-                 request: [[reference_ids[i] for i in group] for group in groups]
+                 request: [[normalize(i, f"{release_boundary}.survivor_tables.{request}")
+                            for i in group] for group in groups]
                  for request, groups in release["survivor_tables"].items()
              }}
             for release in record["releases"]
         ]
-        compare(expected_releases, observed["releases"], f"{boundary} after_schedule.releases")
+        compare(expected_releases, observed["releases"], release_boundary)
         emitted, completed = {}, {}
+        expected_emissions = {} if batch is None else {
+            names[request.request_id]: 1
+            for request in batch.requests
+            if request.num_computed_tokens == request.prompt_tokens + request.num_output_tokens
+        }
+        emissions = record.get("emitted_token_ids")
+        if not isinstance(emissions, dict):
+            raise ValueError(f"{boundary} after_step.emitted_token_ids mismatch\n"
+                             f"Expected a request-to-token mapping\nActual   {emissions!r}")
+        compare(expected_emissions, {request: 1 for request in emissions},
+                f"{boundary} after_step.emitted_token_ids")
         if batch is not None:
-            emissions = record["emitted_token_ids"]
-            compare(record["emitted"], {request: 1 for request in emissions},
-                    f"{boundary} after_step.emitted_token_ids")
             completed = {
                 names[r.request_id]: r.num_output_tokens
                 for r in scheduler.on_batch_end(batch, {requests[n].request_id: t for n, t in emissions.items()})

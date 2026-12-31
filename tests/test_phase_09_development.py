@@ -1,5 +1,6 @@
 """Check development fixtures and their reference coverage gate on CPU."""
 
+from copy import deepcopy
 from pathlib import Path
 import sys
 import unittest
@@ -76,3 +77,50 @@ class PrefixDevelopmentTests(unittest.TestCase):
         calls = replay_calls("nonzero-id", {"initial": initial}, [record], workload,
                              dict(capacity=2, slots=1, budget=16), compare)
         self.assertEqual(calls, 1)
+
+        for fault, diagnostic in (
+            ("block", r"call 1 after_schedule.requests.18.block_ids mismatch"),
+            ("emission", r"call 1 after_step.emitted_token_ids.18 mismatch"),
+            ("trailing", r"call 2 before_schedule.workload_already_complete mismatch"),
+        ):
+            with self.subTest(fault=fault):
+                records = [deepcopy(record)]
+                if fault == "block":
+                    records[0]["after_schedule"]["requests"]["18"]["block_ids"] = [[999]]
+                elif fault == "emission":
+                    records[0].update(emitted_token_ids={}, emitted={})
+                else:
+                    records.append(dict(step=2, arrivals=[], selected=[], releases=[], emitted={}, completed={}))
+                with self.assertRaisesRegex(ValueError, diagnostic):
+                    replay_calls("nonzero-id", {"initial": initial}, records, workload,
+                                 dict(capacity=2, slots=1, budget=16), compare)
+
+    def test_completed_trace_rejects_idle_tail_even_if_manifest_agrees(self):
+        from verify_development import validated_records
+        from verify_v1 import compare
+
+        workload = [dict(request_id=1, output_tokens=1)]
+        records = [
+            dict(step=1, arrivals=["1"], selected=[["1", 16]], completed={"1": 1}),
+            dict(step=2, arrivals=[], selected=[], completed={}),
+        ]
+        with self.assertRaisesRegex(ValueError, r"call 2 before_schedule.workload_already_complete"):
+            list(validated_records("idle-tail", records, [["1"], []], workload, compare))
+
+    def test_stress_workload_has_hierarchy_and_distinct_locality(self):
+        from development_fixtures import DEFAULT_CSV, read_rows
+        from stress_fixture import stress_fixture
+
+        workload, options = stress_fixture()
+        self.assertEqual(workload, stress_fixture()[0])
+        self.assertEqual(read_rows(DEFAULT_CSV), [
+            {key: value for key, value in row.items() if key != "prompt_token_ids"} for row in workload
+        ])
+        audit = options["audit"]
+        self.assertEqual(audit["pattern_counts"],
+                         {"unrelated": 200, "system": 300, "hierarchy": 300, "long": 200})
+        self.assertTrue({64, 101, 117, 509}.issubset(audit["shared_depth_pairs"]))
+        gaps = audit["median_return_gap"]
+        self.assertLess(gaps["hot"], gaps["warm"])
+        self.assertLess(gaps["warm"], gaps["cold"])
+        self.assertGreater(audit["arrival_groups_with_hot_bursts"], 0)
