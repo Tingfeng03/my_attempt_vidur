@@ -16,8 +16,8 @@ def read_records(path):
             yield json.loads(line)
 
 
-def validated_records(name, records, enqueue_groups, workload, compare):
-    """Yield a complete trace with original arrival order and exactly one completion per ID."""
+def validated_records(name, records, enqueue_groups, workload, compare, *, require_completion=True):
+    """Yield a trace with original arrival order and optionally require full completion."""
     targets = {str(row["request_id"]): row["output_tokens"] for row in workload}
     arrivals = []
     completions = {}
@@ -37,7 +37,8 @@ def validated_records(name, records, enqueue_groups, workload, compare):
 
     compare(list(targets), arrivals, f"{name} reference arrival order")
     compare(len(enqueue_groups), calls, f"{name} reference call count")
-    compare(targets, completions, f"{name} reference completions")
+    if require_completion:
+        compare(targets, completions, f"{name} reference completions")
 
 
 def development_coverage(name, records, enqueue_groups, workload, groups, overlap, compare):

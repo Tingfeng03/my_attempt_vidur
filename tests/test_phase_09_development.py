@@ -1,9 +1,11 @@
 """Check development fixtures and their reference coverage gate on CPU."""
 
 from copy import deepcopy
+import json
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 
 class PrefixDevelopmentTests(unittest.TestCase):
@@ -124,3 +126,79 @@ class PrefixDevelopmentTests(unittest.TestCase):
         self.assertLess(gaps["hot"], gaps["warm"])
         self.assertLess(gaps["warm"], gaps["cold"])
         self.assertGreater(audit["arrival_groups_with_hot_bursts"], 0)
+
+    def test_stress_rejects_a_false_trial_qualification(self):
+        from stress_metrics import summarize_stress_trial
+        import verify_stress
+        from verify_v1 import compare
+
+        workload = [dict(request_id=1, prompt_tokens=64, output_tokens=1),
+                    dict(request_id=2, prompt_tokens=64, output_tokens=1)]
+        root = Path("unused-stress-test-root")
+        capacities = (4, 3)
+        records = {}
+        files = {}
+        trials = []
+        for capacity in capacities:
+            order = list(range(capacity))
+            waiting = dict(status="WAITING", output_tokens=0)
+            shared = dict(computed_tokens=32, block_ids=[[0]])
+            calls = [
+                dict(step=1, arrivals=["1", "2"], selected=[["1", 32], ["2", 16]],
+                     before_schedule={"requests": {"1": waiting, "2": waiting}},
+                     after_schedule={"requests": {"1": shared, "2": shared}},
+                     after_step={}, releases=[], evictions=[], completed={}),
+                dict(step=2, arrivals=[], selected=[], completed={},
+                     before_schedule={"requests": {"1": shared}},
+                     after_schedule={"requests": {}}, after_step={},
+                     releases=[{"victim": "1"}], evictions=[0]),
+                dict(step=3, arrivals=[], selected=[["1", 64]],
+                     before_schedule={"requests": {"1": dict(waiting, status="PREEMPTED")}},
+                     after_schedule={"requests": {"1": dict(computed_tokens=64, block_ids=[[1]])}},
+                     after_step=dict(running=[], waiting=[], requests={}, free_blocks=capacity, free_order=order),
+                     releases=[], evictions=[], completed={"1": 1, "2": 1}),
+            ]
+            directory = root / str(capacity)
+            records[directory / "decisions.jsonl"] = calls
+            files[directory / "manifest.json"] = json.dumps(dict(
+                initial={"free_order": order}, actual_enqueue_groups=[call["arrivals"] for call in calls],
+            ))
+            trials.append(summarize_stress_trial(calls, workload, capacity, order))
+        self.assertTrue(all(trial["qualifies"] for trial in trials))
+        trials[0]["qualifies"] = False
+        files[root / "selection.json"] = json.dumps(dict(
+            trials=trials, selected_capacity=3, workload_sha256=verify_stress.workload_digest(workload, None),
+        ))
+
+        with (
+            patch.object(verify_stress, "TRIAL_CAPACITIES", capacities),
+            patch.object(verify_stress, "stress_fixture", return_value=(workload, {})),
+            patch.object(verify_stress, "check_scale_manifest"),
+            patch.object(verify_stress, "read_records", side_effect=records.__getitem__),
+            patch.object(Path, "read_text", autospec=True, side_effect=lambda path, **_: files[path]),
+            patch.object(verify_stress, "replay_calls") as replay,
+        ):
+            with self.assertRaisesRegex(ValueError, r"prefix-stress trial 4\.qualifies mismatch"):
+                verify_stress.verify_stress(root, None, compare)
+            replay.assert_not_called()
+
+    def test_stress_recomputation_tracks_progress_across_multiple_preemptions(self):
+        from stress_metrics import summarize_stress_trial
+
+        workload = [dict(request_id=1, prompt_tokens=80, output_tokens=2)]
+        records = []
+        for previous, reused, scheduled in [(80, 16, 16), (32, 32, 49)]:
+            records.append(dict(
+                step=len(records) + 1, selected=[], releases=[{"victim": "1"}], evictions=[], completed={},
+                before_schedule={"requests": {"1": {"computed_tokens": previous}}},
+                after_schedule={"requests": {}}, after_step={},
+            ))
+            records.append(dict(
+                step=len(records) + 1, selected=[["1", scheduled]], releases=[], evictions=[], completed={},
+                before_schedule={"requests": {"1": {"status": "PREEMPTED", "output_tokens": 1}}},
+                after_schedule={"requests": {"1": {"computed_tokens": reused + scheduled, "block_ids": [[]]}}},
+                after_step={},
+            ))
+        counts = summarize_stress_trial(records, workload, 6, list(range(6)))["counts"]
+        self.assertEqual(counts["repeated_victims"], 1)
+        self.assertEqual(counts["resumptions_with_recomputation"], 2)

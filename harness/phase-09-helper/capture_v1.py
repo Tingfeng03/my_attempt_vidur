@@ -36,13 +36,11 @@ def save_capture(target, payload):
 
 
 def capture_stress(root):
-    from collections import Counter
     from stress_fixture import TRIAL_CAPACITIES, stress_fixture, stress_options
-    from stress_metrics import REQUIRED, stress_metrics
+    from stress_metrics import summarize_stress_trial
 
     workload, options = stress_fixture()
     root.mkdir(parents=True, exist_ok=False)
-    expected = Counter((str(row["request_id"]), row["output_tokens"]) for row in workload)
     eligible = []
     trials = []
     digest = None
@@ -56,16 +54,12 @@ def capture_stress(root):
         if digest is not None and current != digest:
             raise RuntimeError("Workload changed between stress capacity trials")
         digest = current
-        metrics = stress_metrics(payload["records"], workload)
-        completions = Counter(pair for record in payload["records"] for pair in record["completed"].items())
-        final = payload["records"][-1]["after_step"]
-        drained = not (final["running"] or final["waiting"] or final["requests"])
-        qualifies = (expected == completions and drained and final["free_blocks"] == capacity
-                     and all(metrics["counts"][gate] for gate in REQUIRED))
-        trials.append(dict(capacity=capacity, calls=len(payload["records"]), qualifies=qualifies, **metrics))
-        if qualifies:
+        trial = summarize_stress_trial(payload["records"], workload, capacity,
+                                       payload["manifest"]["initial"]["free_order"])
+        trials.append(trial)
+        if trial["qualifies"]:
             eligible.append(capacity)
-        print(f"Trial with {capacity} usable blocks has coverage {metrics['counts']}", flush=True)
+        print(f"Trial with {capacity} usable blocks has coverage {trial['counts']}", flush=True)
     selection = dict(workload_sha256=digest, trials=trials,
                      selected_capacity=max(eligible) if eligible else None,
                      rationale="Select the largest trial capacity that completes and drains every request "
