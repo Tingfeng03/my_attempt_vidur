@@ -457,14 +457,27 @@ def main() -> int:
         "pressure": run_pressure,
         "development": run_development,
     }
-    parser.add_argument("--check", choices=(*checks, "prefix", "sharing"), required=True)
-    parser.add_argument("--capture-dir", type=Path, help="Paired capture root for prefix or sharing")
+    parser.add_argument("--check", choices=(*checks, "prefix", "sharing", "prefix-pressure"), required=True)
+    parser.add_argument("--capture-dir", type=Path, help="Override the capture root")
+    parser.add_argument("--fixture", choices=("shared-release", "surviving-hits", "generated-hits",
+                                              "evicted-hits", "repeated"))
     args = parser.parse_args()
     if args.capture_dir is not None and args.check in checks:
-        parser.error("--capture-dir applies only to prefix and sharing")
+        parser.error("--capture-dir applies to prefix, sharing and prefix-pressure")
+    if args.fixture and args.check != "prefix-pressure":
+        parser.error("--fixture applies only to prefix-pressure")
     try:
         if args.check in checks:
             checks[args.check]()
+        elif args.check == "prefix-pressure":
+            sys.path[:0] = [str(REPO_ROOT / "harness" / f"phase-{phase}-helper") for phase in ("08", "09")]
+            try:
+                from verify_pressure import verify_pressure
+
+                verify_pressure(args.capture_dir or REPO_ROOT / ".venv" / "phase-09-modal" / args.check,
+                                args.fixture, compare)
+            finally:
+                del sys.path[:2]
         else:
             run_phase_08(args.check, args.capture_dir)
     except (ValueError, FileNotFoundError, RuntimeError, KeyError) as error:

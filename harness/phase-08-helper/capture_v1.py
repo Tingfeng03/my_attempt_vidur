@@ -90,7 +90,8 @@ def snapshot(scheduler, *, include_free_order=False):
     return state
 
 
-def capture_trace(engine, scheduler, workload, *, enqueue_groups=None, include_free_order=False):
+def capture_trace(engine, scheduler, workload, *, enqueue_groups=None, include_free_order=False,
+                  arrivals_by_call=None, observe_transitions=False):
     """Capture an arrival-ordered workload with explicit prompt token IDs."""
     from vllm import SamplingParams
 
@@ -108,33 +109,74 @@ def capture_trace(engine, scheduler, workload, *, enqueue_groups=None, include_f
             raise ValueError(f"Prompt token count mismatch for request {row['request_id']}")
 
     records = []
-    cumulative_counts = {}
+    cumulative_outputs = {}
 
     def read_state():
         return snapshot(scheduler, include_free_order=include_free_order)
 
     initial = read_state()
     original_schedule = scheduler.schedule
+    cache = scheduler.kv_cache_manager
+    pool = cache.block_pool
+    release = cache.free if observe_transitions else None
+    evict = pool._maybe_evict_cached_block if observe_transitions else None
+    transitions = None
+
+    def observe_release(request):
+        if transitions is None:
+            return release(request)
+        blocks = [block for group in cache.get_block_ids(request.request_id) for block in group]
+        before = [pool.blocks[block].ref_cnt for block in blocks]
+        survivor_tables = {
+            r.request_id: [list(group) for group in cache.get_block_ids(r.request_id)]
+            for r in scheduler.running
+        }
+        result = release(request)
+        transitions["releases"].append(dict(
+            victim=request.request_id, blocks=blocks, before=before,
+            after=[pool.blocks[block].ref_cnt for block in blocks],
+            free_order=read_state()["free_order"], survivor_tables=survivor_tables,
+        ))
+        return result
+
+    def observe_eviction(block):
+        evicted = evict(block)
+        if evicted and transitions is not None:
+            transitions["evictions"].append(block.block_id)
+        return evicted
 
     def observe_schedule():
+        nonlocal transitions
         before = read_state()
-        result = original_schedule()
+        if observe_transitions:
+            transitions = dict(releases=[], evictions=[])
+        try:
+            result = original_schedule()
+        finally:
+            observed, transitions = transitions, None
         records.append({
             "step": len(records) + 1,
             "selected": [[key, count] for key, count in result.num_scheduled_tokens.items()],
             "before_schedule": before,
             "after_schedule": read_state(),
         })
+        if observed is not None:
+            records[-1].update(observed)
         return result
 
     scheduler.schedule = observe_schedule
+    if observe_transitions:
+        cache.free = observe_release
+        pool._maybe_evict_cached_block = observe_eviction
     try:
         started = time.perf_counter()
         cursor = 0
         groups = iter(enqueue_groups or ())
         while cursor < len(workload) or engine.has_unfinished_requests():
             elapsed = time.perf_counter() - started
-            if enqueue_groups is not None:
+            if arrivals_by_call is not None:
+                limit = cursor + arrivals_by_call.get(len(records) + 1, 0)
+            elif enqueue_groups is not None:
                 limit = cursor if engine.has_unfinished_requests() else cursor + next(groups)
             elif not engine.has_unfinished_requests() and cursor < len(workload):
                 delay = workload[cursor]["arrival_seconds"] - elapsed
@@ -145,7 +187,7 @@ def capture_trace(engine, scheduler, workload, *, enqueue_groups=None, include_f
             arrivals = []
             while cursor < len(workload):
                 row = workload[cursor]
-                if enqueue_groups is not None:
+                if enqueue_groups is not None or arrivals_by_call is not None:
                     if cursor >= limit:
                         break
                 elif row["arrival_seconds"] > elapsed:
@@ -172,10 +214,13 @@ def capture_trace(engine, scheduler, workload, *, enqueue_groups=None, include_f
                 request_id = output.request_id
                 token_ids = output.outputs[0].token_ids
                 count = len(token_ids)
-                delta = count - cumulative_counts.get(request_id, 0)
+                previous = cumulative_outputs.get(request_id, ())
+                delta = count - len(previous)
                 if delta not in (0, 1):
                     raise RuntimeError(f"Unexpected output increment for {request_id}: {delta}")
-                cumulative_counts[request_id] = count
+                if tuple(token_ids[:len(previous)]) != previous:
+                    raise RuntimeError(f"Output history changed for {request_id}")
+                cumulative_outputs[request_id] = tuple(token_ids)
                 if delta:
                     emitted[request_id] = delta
                     emitted_token_ids[request_id] = token_ids[-1]
@@ -189,15 +234,19 @@ def capture_trace(engine, scheduler, workload, *, enqueue_groups=None, include_f
                 completed=completed,
                 after_step=read_state(),
             )
-            if not any((records[-1]["selected"], emitted, completed)):
+            if not any((records[-1]["selected"], emitted, completed,
+                        records[-1].get("releases"))):
                 raise RuntimeError(f"Engine made no scheduling progress on call {step}")
     finally:
         scheduler.schedule = original_schedule
+        if observe_transitions:
+            cache.free = release
+            pool._maybe_evict_cached_block = evict
 
     return initial, records
 
 
-def run_reference(scenario, workload, enqueue_groups, prefix_caching):
+def run_reference(scenario, workload, enqueue_groups, prefix_caching, pressure=None):
     import torch
     import transformers
     import vllm
@@ -221,6 +270,12 @@ def run_reference(scenario, workload, enqueue_groups, prefix_caching):
         enable_prefix_caching=prefix_caching, enable_chunked_prefill=True,
         async_scheduling=False, enforce_eager=True, disable_log_stats=True,
     )
+    if pressure is not None:
+        usable_blocks = pressure["capacity"]
+        options.update(num_gpu_blocks_override=usable_blocks + 1,
+                       max_num_batched_tokens=pressure["budget"],
+                       max_num_seqs=pressure["slots"],
+                       max_model_len=pressure["max_model_len"])
     engine = LLMEngine.from_engine_args(EngineArgs(
         model=MODEL, revision=MODEL_REVISION, tokenizer_revision=MODEL_REVISION, **options,
     ))
@@ -238,6 +293,8 @@ def run_reference(scenario, workload, enqueue_groups, prefix_caching):
         raise RuntimeError("Failed to reset the prefix cache after warm-up")
     initial, records = capture_trace(
         engine, scheduler, workload, enqueue_groups=enqueue_groups, include_free_order=True,
+        arrivals_by_call=None if pressure is None else pressure["arrivals"],
+        observe_transitions=pressure is not None,
     )
     if initial["free_blocks"] != usable_blocks or initial["requests"] or engine.has_unfinished_requests():
         raise RuntimeError("Unexpected reference capacity or unfinished requests")
@@ -260,6 +317,10 @@ def run_reference(scenario, workload, enqueue_groups, prefix_caching):
                        speculative_decoding=config.speculative_config is not None,
                        async_scheduling=config.scheduler_config.async_scheduling),
     )
+    if pressure is not None:
+        manifest["seed"] = pressure["seed"]
+        manifest["fixture"] = pressure
+        manifest["actual_enqueue_groups"] = [record["arrivals"] for record in records]
     return gzip.compress(json.dumps(dict(manifest=manifest, records=records)).encode("utf-8"))
 
 
@@ -281,7 +342,7 @@ def capture_pair(output_dir: str, scenario: str = "prefix"):
         print(f"Wrote {len(records)} reference decisions to {target}")
 
 
-if modal is not None:
+if modal is not None and __name__ != "phase08_capture":
     app = modal.App("phase-08-vllm-v1-prefix-caching")
     image = (
         modal.Image.from_registry(BASE_IMAGE).entrypoint([]).run_commands(
