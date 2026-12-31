@@ -17,6 +17,7 @@ and unresolved context belong in the linked phase context.
 | [06: Replay V1 FCFS scheduling on CPU](build/phase-06-v1-fcfs-replay.md) | Complete | `feat/v1-baseline` | 2026-12-17 | 2026-12-19 | [Verification harness](phase-06-helper/verify_v1.py) and closeout entry below | None within Phase 06. |
 | [07: V1 physical KV-cache management and preemption](build/phase-07-v1-kv-cache-and-preemption.md) | Complete | `feat/v1-baseline` | 2026-12-20 | 2026-12-20 | [Replay harness](phase-06-helper/verify_v1.py) and technical closeout below | None within Phase 07. |
 | [08: V1 automatic prefix caching](build/phase-08-v1-automatic-prefix-caching.md) | Complete | `feat/v1-baseline` | 2026-12-21 | 2026-12-30 | [Paired replay](phase-08-helper/replay_v1.py) and technical closeout below | None within Phase 08. |
+| [09: V1 prefix caching under preemption and at scale](build/phase-09-v1-prefix-preemption-and-scale.md) | Complete | `feat/v1-baseline` | 2026-12-31 | 2027-01-01 | [Capacity selection](../.venv/phase-09-modal/prefix-stress/selection.json) and technical closeout below | None within Phase 09. |
 
 ## Activity
 
@@ -471,5 +472,37 @@ git diff --check
 .\.venv\Scripts\python.exe -B harness/phase-02-helper/verify_phase_02_workload.py
 .\.venv\Scripts\python.exe -B harness/phase-03-helper/verify_phase_03.py
 .\.venv\Scripts\python.exe -B harness/phase-04-helper/refine_timing.py score --csv data/workloads/phase-04-held-out-406.csv --capture artifacts/phase-04/held-out-406 --candidate artifacts/phase-04/frozen-406.json --report .venv/phase08-closeout-legacy-406.json
+git diff --check
+```
+
+## 2027-01-01 00:19 MYT (UTC+08:00) — Phase 09: Technical closeout
+
+- **Status:** `In progress` → `Complete`. First Phase 09 log entry. The user authorized the build on 2026-12-30 and approved recording this closeout after verification.
+- **Branch:** `feat/v1-baseline`, observed with `git status --short --branch`.
+- **Authorized scope:** [Phase 09 build](build/phase-09-v1-prefix-preemption-and-scale.md). Verify automatic prefix caching during preemption, three controlled development workloads, and one heterogeneous stress workload.
+- **Changes:** V1 prefix lookup now includes previously emitted token IDs and reserves the final known token for computation. The [Phase 09 collector](phase-09-helper/capture_v1.py) records physical releases, evictions, and enqueue groups. The [verifier](phase-06-helper/verify_v1.py) compares scheduling, execution, complete output histories, and physical ownership at each boundary.
+- **Red:** An in-memory replay of `prefix-pressure --fixture generated-hits` with the old prompt-only lookup diverged on call 37 at `after_schedule.selected`. The reference scheduled 17 tokens for request 2 and the CPU scheduled 33. The first `prefix-development --fixture unrelated` replay also caught zero-based request naming on call 1 before scheduling.
+- **Green:** The full `prefix-pressure` check matched 212 calls across five fixtures. Rejected readmission preserved state and succeeded after one block was released. The integrated run preserved the first-token timestamp, completed each request once, and drained events, queues, and block ownership. The fixed generated-token case reused 64 tokens from a 63-token prompt and scheduled 17.
+- **Refactor:** Pressure and scale checks share CPU replay. The collector and verifier use the same trial summary logic, with the verifier rebuilding both summaries from their saved traces before checking the frozen choice. No predictor changes were needed.
+- **Verification:** All 74 unit tests passed. `prefix-development` matched 633 unrelated, 870 shared-system, and 1,306 long-prefix calls. Each completed 1,000 requests at the target lengths and recovered 7,499, 7,503, and 7,503 blocks respectively. Cross-request reused tokens were 0, 63,488, and 291,264. `prefix-stress` matched 1,376 calls, completed 1,000 requests, and recovered all 512 usable blocks. It matched 42 preemptions, 24,702 evictions, 255 hits, and 40,240 reused tokens, with up to three concurrent owners per block. The seven earlier V1 controls, the Phase 02 workload and Phase 03 reference and predictor checks, and all three Phase 04 seed-406 replays passed. The [fresh seed-406 report](../.venv/phase09-closeout-final-406-4960.json) equals the [accepted report](../artifacts/phase-04/report-406.json) after excluding only `wall_seconds`.
+- **Review:** R1–R7 were resolved. Regression tests catch changed output histories, incorrect per-admission computed progress, reordered running queues on rejection, trailing idle calls, invalid block IDs and missing emissions, altered capacity qualification, and recomputation lost across repeated preemptions. The user completed the learning reviews separately and authorized recording technical closeout.
+- **Operational evidence:** The [pressure](https://modal.com/apps/brendansong04/main/ap-AZfNE71XfttgGjZR41Hkem), [development](https://modal.com/apps/brendansong04/main/ap-fR3XRAEv8rzrVWzl5vFsFr), and [stress](https://modal.com/apps/brendansong04/main/ap-MkAesKyKg3hZVHKA1dFyTz) captures completed on the pinned A100-SXM4-80GB. Earlier attempts encountered connection and worker startup failures, and the hardware check rejected one PCIe allocation. Both stress trials qualified. The [selection record](../.venv/phase-09-modal/prefix-stress/selection.json) froze 512 usable blocks before CPU comparison using the largest qualifying capacity rule.
+- **Limitations:** No fixture exercised batchless redispatch. The selected stress run had no repeated victims. The focused pressure fixture and the synthetic accounting regression cover repeated preemption. Replay uses recorded enqueue groups and output IDs. The decision checks do not establish timing accuracy. Captures are workspace-local.
+- **Blockers:** None within Phase 09.
+- **Next action:** Phase 10 requires separate approval.
+- **Evidence references:** [Phase context](context/phase-09-v1-prefix-preemption-and-scale-context.md), [pressure captures](../.venv/phase-09-modal/prefix-pressure/), [development captures](../.venv/phase-09-modal/prefix-development/), and [stress captures](../.venv/phase-09-modal/prefix-stress/). Pressure fixture capacities in shared-release, surviving-hits, generated-hits, evicted-hits, and repeated order were 6, 8, 7, 7, and 6 usable blocks. The stress root preserves both the 512- and 256-block trials.
+
+```powershell
+.\.venv\Scripts\python.exe -X utf8 -B -m modal run harness/phase-09-helper/capture_v1.py --scenario prefix-pressure --output-dir .venv/phase-09-modal/prefix-pressure
+.\.venv\Scripts\python.exe -X utf8 -B -m modal run harness/phase-09-helper/capture_v1.py --scenario prefix-development --output-dir .venv/phase-09-modal/prefix-development
+.\.venv\Scripts\python.exe -X utf8 -B -m modal run harness/phase-09-helper/capture_v1.py --scenario prefix-stress --output-dir .venv/phase-09-modal/prefix-stress
+.\.venv\Scripts\python.exe -B -m unittest discover -s tests
+foreach ($check in 'prefix-pressure','prefix-development','prefix-stress','smoke','queue','blocks','pressure','development','prefix','sharing') {
+    .\.venv\Scripts\python.exe -B harness/phase-06-helper/verify_v1.py --check $check
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+.\.venv\Scripts\python.exe -B harness/phase-02-helper/verify_phase_02_workload.py
+.\.venv\Scripts\python.exe -B harness/phase-03-helper/verify_phase_03.py
+.\.venv\Scripts\python.exe -B harness/phase-04-helper/refine_timing.py score --csv data/workloads/phase-04-held-out-406.csv --capture artifacts/phase-04/held-out-406 --candidate artifacts/phase-04/frozen-406.json --report .venv/phase09-closeout-final-406-4960.json
 git diff --check
 ```
