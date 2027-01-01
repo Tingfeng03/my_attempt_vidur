@@ -91,7 +91,7 @@ def snapshot(scheduler, *, include_free_order=False):
 
 
 def capture_trace(engine, scheduler, workload, *, enqueue_groups=None, include_free_order=False,
-                  arrivals_by_call=None, observe_transitions=False):
+                  arrivals_by_call=None, observe_transitions=False, replay_steps=None):
     """Capture an arrival-ordered workload with explicit prompt token IDs."""
     from vllm import SamplingParams
 
@@ -203,6 +203,8 @@ def capture_trace(engine, scheduler, workload, *, enqueue_groups=None, include_f
                 cursor += 1
 
             step = len(records) + 1
+            if replay_steps is not None and step > replay_steps:
+                raise RuntimeError(f"Diagnostic replay exceeded {replay_steps} timed calls")
             outputs = engine.step()
             if len(records) != step:
                 raise RuntimeError(f"Expected one scheduler call during engine step {step}")
@@ -234,8 +236,8 @@ def capture_trace(engine, scheduler, workload, *, enqueue_groups=None, include_f
                 completed=completed,
                 after_step=read_state(),
             )
-            if not any((records[-1]["selected"], emitted, completed,
-                        records[-1].get("releases"))):
+            if replay_steps is None and not any((records[-1]["selected"], emitted, completed,
+                                                records[-1].get("releases"))):
                 raise RuntimeError(f"Engine made no scheduling progress on call {step}")
     finally:
         scheduler.schedule = original_schedule
@@ -246,7 +248,7 @@ def capture_trace(engine, scheduler, workload, *, enqueue_groups=None, include_f
     return initial, records
 
 
-def run_reference(scenario, workload, enqueue_groups, prefix_caching, fixture=None):
+def create_reference(scenario, prefix_caching, fixture=None):
     import torch
     import transformers
     import vllm
@@ -288,6 +290,29 @@ def run_reference(scenario, workload, enqueue_groups, prefix_caching, fixture=No
     if backends != ["FLASH_ATTN_VLLM_V1"] or scheduler.kv_cache_manager.enable_caching != prefix_caching:
         raise RuntimeError(f"Unexpected reference backend or APC setting: {backends}, {prefix_caching}")
 
+    if usable_blocks is None:
+        usable_blocks = config.cache_config.num_gpu_blocks - 1
+    manifest = dict(
+        scenario=scenario, vllm_commit=VLLM_COMMIT, vllm_version=vllm.__version__,
+        wheel=installed, base_image=BASE_IMAGE, gpu=gpu, python=python_version(),
+        torch=torch.__version__, cuda=torch.version.cuda, transformers=transformers.__version__,
+        attention_backends=backends, model=MODEL, model_revision=MODEL_REVISION,
+        tokenizer_revision=MODEL_REVISION, engine_options=options, seed=SEED,
+        effective=dict(policy=scheduler.policy.value, dtype=str(config.model_config.dtype),
+                       block_size=scheduler.block_size, max_model_len=scheduler.max_model_len,
+                       max_num_batched_tokens=scheduler.max_num_scheduled_tokens,
+                       max_num_seqs=scheduler.max_num_running_reqs,
+                       num_gpu_blocks=config.cache_config.num_gpu_blocks,
+                       usable_kv_blocks=usable_blocks, prefix_caching=prefix_caching,
+                       chunked_prefill=config.scheduler_config.chunked_prefill_enabled,
+                       speculative_decoding=config.speculative_config is not None,
+                       async_scheduling=config.scheduler_config.async_scheduling),
+    )
+    return engine, scheduler, runner, manifest
+
+
+def run_reference(scenario, workload, enqueue_groups, prefix_caching, fixture=None):
+    engine, scheduler, _, manifest = create_reference(scenario, prefix_caching, fixture)
     warmup = [dict(request_id="warmup", arrival_seconds=0.0, prompt_tokens=17,
                    output_tokens=1, prompt_token_ids=[7] * 17)]
     capture_trace(engine, scheduler, warmup, enqueue_groups=[1])
@@ -298,29 +323,12 @@ def run_reference(scenario, workload, enqueue_groups, prefix_caching, fixture=No
         arrivals_by_call=None if fixture is None else fixture["arrivals"],
         observe_transitions=fixture is not None,
     )
-    if usable_blocks is None:
-        usable_blocks = config.cache_config.num_gpu_blocks - 1
-    if initial["free_blocks"] != usable_blocks or initial["requests"] or engine.has_unfinished_requests():
+    if (initial["free_blocks"] != manifest["effective"]["usable_kv_blocks"]
+            or initial["requests"] or engine.has_unfinished_requests()):
         raise RuntimeError("Unexpected reference capacity or unfinished requests")
-    manifest = dict(
-        scenario=scenario, vllm_commit=VLLM_COMMIT, vllm_version=vllm.__version__,
-        wheel=installed, base_image=BASE_IMAGE, gpu=gpu, python=python_version(),
-        torch=torch.__version__, cuda=torch.version.cuda, transformers=transformers.__version__,
-        attention_backends=backends, model=MODEL, model_revision=MODEL_REVISION,
-        tokenizer_revision=MODEL_REVISION, engine_options=options, seed=SEED,
-        workload=workload, enqueue_groups=enqueue_groups,
-        workload_sha256=workload_digest(workload, enqueue_groups), initial=initial,
-        cache_state="cold_after_warmup",
-        effective=dict(policy=scheduler.policy.value, dtype=str(config.model_config.dtype),
-                       block_size=scheduler.block_size, max_model_len=scheduler.max_model_len,
-                       max_num_batched_tokens=scheduler.max_num_scheduled_tokens,
-                       max_num_seqs=scheduler.max_num_running_reqs,
-                       num_gpu_blocks=config.cache_config.num_gpu_blocks,
-                       usable_kv_blocks=initial["free_blocks"], prefix_caching=prefix_caching,
-                       chunked_prefill=config.scheduler_config.chunked_prefill_enabled,
-                       speculative_decoding=config.speculative_config is not None,
-                       async_scheduling=config.scheduler_config.async_scheduling),
-    )
+    manifest.update(workload=workload, enqueue_groups=enqueue_groups,
+                    workload_sha256=workload_digest(workload, enqueue_groups),
+                    initial=initial, cache_state="cold_after_warmup")
     if fixture is not None:
         manifest["seed"] = fixture["seed"]
         manifest["fixture"] = fixture
