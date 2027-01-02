@@ -5,13 +5,30 @@ Vidur, Copyright (c) Microsoft Corporation, under the MIT license. See
 reference/vidur/LICENSE for the original notice.
 """
 
+from dataclasses import dataclass
 import math
 from pathlib import Path
 
 import pandas as pd
 from sklearn.ensemble import RandomForestRegressor
 
-from .models import Batch, RequestPhase
+from .models import Batch, RequestPhase, V1Batch
+
+
+@dataclass(frozen=True)
+class V1RequestWork:
+    request_id: int
+    operation: str
+    scheduled_tokens: int
+    prior_context: int
+    output_before: int
+
+
+@dataclass(frozen=True)
+class V1TimingFeatures:
+    requests: tuple[V1RequestWork, ...]
+    total_scheduled_tokens: int
+    operator_inputs: dict[str, dict[str, int]]
 
 
 class RandomForestPredictor:
@@ -25,6 +42,17 @@ class RandomForestPredictor:
     CACHE_GRANULARITY = 64
 
     def __init__(self, profiling_dir: Path) -> None:
+        self.models = {}
+        for name, rows in self.training_rows(profiling_dir).items():
+            model = RandomForestRegressor(
+                n_estimators=64, max_depth=16, n_jobs=1, random_state=42
+            )
+            model.fit(rows.iloc[:, :-1], rows.iloc[:, -1])
+            self.models[name] = model
+
+    @classmethod
+    def training_rows(cls, profiling_dir: Path) -> dict[str, pd.DataFrame]:
+        """Return the actual per-operator fit tables, with the target last."""
         profiling_dir = Path(profiling_dir)
         try:
             compute = pd.read_csv(profiling_dir / "mlp.csv").drop_duplicates()
@@ -62,20 +90,20 @@ class RandomForestPredictor:
             else:
                 compute[column] = compute[column].fillna(0.0)
 
-        self.models = {}
-        for name in self.COMPUTE_OPERATIONS:
-            self.models[name] = self._train(
+        rows = {}
+        for name in cls.COMPUTE_OPERATIONS:
+            rows[name] = cls._usable_rows(
                 compute, ["num_tokens"], f"time_stats.{name}.median"
             )
 
         attention["prefill_chunk_size_squared"] = attention["prefill_chunk_size"] ** 2
         prefill = attention.loc[attention["prefill_chunk_size"] > 0]
         decode = attention.loc[attention["prefill_chunk_size"] == 0]
-        self.models["attn_prefill"] = self._train(
+        rows["attn_prefill"] = cls._usable_rows(
             prefill, ["kv_cache_size", "prefill_chunk_size_squared"],
             "time_stats.attn_prefill.median",
         )
-        self.models["attn_decode"] = self._train(
+        rows["attn_decode"] = cls._usable_rows(
             decode, ["batch_size", "kv_cache_size"], "time_stats.attn_decode.median"
         )
 
@@ -84,22 +112,19 @@ class RandomForestPredictor:
         if kv_column in attention:
             attention[kv_column] = attention[kv_column].fillna(0.0)
             attention["num_tokens"] = attention[["prefill_chunk_size", "batch_size"]].max(axis=1)
-            self.models["attn_kv_cache_save"] = self._train(attention, ["num_tokens"], kv_column)
+            rows["attn_kv_cache_save"] = cls._usable_rows(attention, ["num_tokens"], kv_column)
+        return rows
 
     @staticmethod
-    def _train(data: pd.DataFrame, features: list[str], target: str):
+    def _usable_rows(data: pd.DataFrame, features: list[str], target: str) -> pd.DataFrame:
         columns = features + [target]
         missing = [column for column in columns if column not in data]
         if missing:
             raise ValueError(f"Profiling data is missing required columns: {missing}")
-        usable = data.dropna(subset=columns)
+        usable = data[columns].dropna()
         if usable.empty:
             raise ValueError(f"No usable profiling data for {target}")
-        model = RandomForestRegressor(
-            n_estimators=64, max_depth=16, n_jobs=1, random_state=42
-        )
-        model.fit(usable[features], usable[target])
-        return model
+        return usable
 
     @staticmethod
     def _round_up(value: int, multiple: int) -> int:
@@ -115,45 +140,79 @@ class RandomForestPredictor:
         if any(tokens <= 0 for tokens in batch.num_tokens):
             raise ValueError("Each scheduled token count must be positive")
 
-        total_tokens = sum(batch.num_tokens)
-        rounded_tokens = self._round_up(total_tokens, 8)
-        layer_ms = sum(
-            self._predict(name, {"num_tokens": rounded_tokens})
-            for name in self.COMPUTE_OPERATIONS
-        )
-        if "attn_kv_cache_save" in self.models:
-            layer_ms += self._predict("attn_kv_cache_save", {"num_tokens": total_tokens})
-
-        prefill_sizes = []
-        prefill_contexts = []
+        prefill = []
         decode_contexts = []
         for request, tokens in zip(batch.requests, batch.num_tokens):
             if request.phase in (RequestPhase.WAITING, RequestPhase.PREFILL):
-                prefill_sizes.append(tokens)
-                prefill_contexts.append(
-                    self._round_up(request.prefill_processed, self.CACHE_GRANULARITY)
-                )
+                prefill.append((tokens, request.prefill_processed))
             elif request.phase == RequestPhase.DECODE:
                 # Vidur counts the first generated token at prefill completion.
                 decode_contexts.append(request.prefill_processed + request.decode_generated)
             else:
                 raise ValueError("A completed request cannot be scheduled")
 
-        if prefill_sizes:
-            aggregate_size = round(math.sqrt(sum(size * size for size in prefill_sizes)))
-            layer_ms += self._predict(
-                "attn_prefill",
-                {"kv_cache_size": sum(prefill_contexts),
-                 "prefill_chunk_size_squared": aggregate_size**2},
+        return self.estimate_from_inputs(self._operator_inputs(
+            sum(batch.num_tokens), prefill, decode_contexts, self.models,
+        ))
+
+    @classmethod
+    def v1_features(cls, batch: V1Batch, operators=()) -> V1TimingFeatures:
+        """Use the dispatch snapshot before scheduled work advances each request."""
+        if not batch.requests or not (
+            len(batch.requests) == len(batch.num_tokens) == len(batch.computed_before)
+            == len(batch.output_before)
+        ):
+            raise ValueError("V1 batch must contain matching dispatch counts")
+        work, prefill, decode_contexts = [], [], []
+        for request, tokens, context, outputs in zip(
+            batch.requests, batch.num_tokens, batch.computed_before, batch.output_before,
+            strict=True,
+        ):
+            known_tokens = request.prompt_tokens + outputs
+            if tokens <= 0 or context < 0 or outputs < 0 or context + tokens > known_tokens:
+                raise ValueError(f"Invalid V1 dispatch counts for request {request.request_id}")
+            decode = outputs > 0 and tokens == 1 and context == known_tokens - 1
+            work.append(V1RequestWork(request.request_id, "decode" if decode else "prefill",
+                                      tokens, context, outputs))
+            if decode:
+                # Raw context excludes the query. Vidur's decode input includes it.
+                decode_contexts.append(context + 1)
+            else:
+                prefill.append((tokens, context))
+        total_tokens = sum(batch.num_tokens)
+        inputs = cls._operator_inputs(total_tokens, prefill, decode_contexts, operators)
+        return V1TimingFeatures(tuple(work), total_tokens, inputs)
+
+    def estimate_v1_seconds(self, batch: V1Batch) -> float:
+        """Estimate V1 batch time using the uncorrected operator model."""
+        return self.estimate_from_inputs(self.v1_features(batch, self.models).operator_inputs)
+
+    @classmethod
+    def _operator_inputs(cls, total_tokens, prefill, decode_contexts, operators):
+        rounded_tokens = cls._round_up(total_tokens, 8)
+        inputs = {name: {"num_tokens": rounded_tokens} for name in cls.COMPUTE_OPERATIONS}
+        if "attn_kv_cache_save" in operators:
+            inputs["attn_kv_cache_save"] = {"num_tokens": total_tokens}
+        if prefill:
+            aggregate_size = round(math.sqrt(sum(size * size for size, _ in prefill)))
+            inputs["attn_prefill"] = dict(
+                kv_cache_size=sum(cls._round_up(context, cls.CACHE_GRANULARITY)
+                                  for _, context in prefill),
+                prefill_chunk_size_squared=aggregate_size**2,
             )
         if decode_contexts:
             average_context = int(sum(decode_contexts) / len(decode_contexts))
-            layer_ms += self._predict(
-                "attn_decode",
-                {"batch_size": len(decode_contexts),
-                 "kv_cache_size": self._round_up(average_context, self.CACHE_GRANULARITY)},
+            inputs["attn_decode"] = dict(
+                batch_size=len(decode_contexts),
+                kv_cache_size=cls._round_up(average_context, cls.CACHE_GRANULARITY),
             )
+        return inputs
 
+    def estimate_from_inputs(self, operator_inputs: dict[str, dict[str, int]]) -> float:
+        layer_ms = sum(self._predict(name, operator_inputs[name]) for name in self.COMPUTE_OPERATIONS)
+        for name in ("attn_kv_cache_save", "attn_prefill", "attn_decode"):
+            if name in operator_inputs:
+                layer_ms += self._predict(name, operator_inputs[name])
         duration = layer_ms * self.NUM_LAYERS / 1000.0
         if not math.isfinite(duration) or duration <= 0:
             raise ValueError(f"Predictor returned invalid batch duration: {duration}")
