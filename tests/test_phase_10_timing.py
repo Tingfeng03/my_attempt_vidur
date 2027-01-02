@@ -142,6 +142,13 @@ class Phase10TimingTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "exceeded 3 replay calls"):
             self.run_fake(replay={1: 1, 2: 1, 3: 0})
 
+    def test_fixed_intake_can_continue_draining_after_the_last_arrival(self):
+        engine = FakeEngine()
+        records, _ = timed_workload(engine, engine.scheduler, self.workload, SimpleNamespace,
+                                    intake_counts=[1, 1])
+        self.assertEqual([row["arrivals"] for row in records], [["1"], ["2"], [], []])
+        self.assertEqual(validation.validate_completions(self.workload, records), 2)
+
     def test_diagnostic_replays_the_real_trace_loop_and_attaches_events_to_calls(self):
         timing = self.run_fake()
         engine = FakeEngine()

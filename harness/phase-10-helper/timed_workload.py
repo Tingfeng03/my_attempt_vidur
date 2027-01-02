@@ -3,7 +3,11 @@
 from time import perf_counter, sleep
 
 
-def time_workload(engine, scheduler, workload, sampling_params, *, replay=None, collect=True):
+def time_workload(engine, scheduler, workload, sampling_params, *, replay=None, intake_counts=None,
+                  collect=True):
+    if intake_counts is not None and (replay is not None or sum(intake_counts) != len(workload)
+                                      or any(count < 0 for count in intake_counts)):
+        raise ValueError("Fixed intake must partition the workload and cannot accompany replay")
     original_schedule = scheduler.schedule
     selections = []
     records = []
@@ -21,7 +25,9 @@ def time_workload(engine, scheduler, workload, sampling_params, *, replay=None, 
     started = perf_counter()
     try:
         while cursor < len(workload) or engine.has_unfinished_requests():
-            if replay is None:
+            if intake_counts is not None:
+                limit = cursor + (intake_counts[step] if step < len(intake_counts) else 0)
+            elif replay is None:
                 elapsed = perf_counter() - started
                 limit = cursor
                 while limit < len(workload) and workload[limit]["arrival_seconds"] <= elapsed:
